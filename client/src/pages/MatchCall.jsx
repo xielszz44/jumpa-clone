@@ -6,7 +6,11 @@ import { connectSocket } from "../lib/socket.js";
 import { Icon } from "../components/Icons.jsx";
 import { Avatar, Banner, Button, EmptyState, PageLoading, Spinner } from "../components/ui.jsx";
 
-const ICE = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] };
+const ICE = {
+  iceServers: [
+    { urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302", "stun:stun.cloudflare.com:3478"] },
+  ],
+};
 
 function fmtDur(sec) {
   const m = Math.floor(sec / 60);
@@ -18,31 +22,47 @@ export default function MatchCall() {
   const { user, setUser } = useAuth();
   const [me, setMe] = useState(null);
   const [state, setState] = useState(null); // anon state
+  const [pair, setPair] = useState(null);
   const [phase, setPhase] = useState("idle"); // idle | searching | calling | connected | ended
   const [partner, setPartner] = useState(null);
   const [seconds, setSeconds] = useState(0);
   const [muted, setMuted] = useState(false);
+  const [audioBlocked, setAudioBlocked] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [now, setNow] = useState(Date.now());
 
   const socketRef = useRef(null);
   const pcRef = useRef(null);
   const localStreamRef = useRef(null);
-  const initiatorRef = useRef(false);
-  const remoteDescSet = useRef(false);
+  const localSetupPromise = useRef(null);
+  const audioRef = useRef(null);
+  const remoteStreamRef = useRef(null);
   const pendingIce = useRef([]);
   const pairIdRef = useRef(null);
+  const phaseRef = useRef("idle");
+
+  phaseRef.current = phase;
+
+  const applyState = (s) => {
+    setState(s);
+    if (s?.pair?.kind === "call") {
+      setPair(s.pair);
+      setPartner(s.pair.partner);
+      pairIdRef.current = s.pair.pair_id;
+    }
+  };
 
   useEffect(() => {
     Promise.all([api("/me"), api("/anon/state")])
       .then(([m, s]) => {
         setMe(m.user);
         setUser(m.user);
-        setState(s);
+        applyState(s);
         if (s.state === "matched" && s.pair?.kind === "call") {
-          setPartner(s.pair.partner);
-          pairIdRef.current = s.pair.pair_id;
           setPhase("calling");
+          // Sambungkan ulang WebRTC bila pengguna reload saat panggilan aktif
+          setupLocal().catch((e) => setError(e.message));
         } else if (s.state === "searching" && s.queue_kind === "call") {
           setPhase("searching");
         }
@@ -54,16 +74,34 @@ export default function MatchCall() {
     const s = connectSocket();
     socketRef.current = s;
 
+    const refresh = () => api("/anon/state").then(applyState).catch(() => {});
+
+    const onState = (d) => {
+      applyState(d);
+      if (d.state === "matched" && d.pair?.kind === "call" && (phaseRef.current === "searching" || phaseRef.current === "idle")) {
+        setPhase("calling");
+        setupLocal().catch(() => {});
+      }
+    };
     const onMatched = (d) => {
       if (d.kind !== "call") return;
       setPartner(d.partner);
       pairIdRef.current = d.pair_id;
-      initiatorRef.current = !!d.initiator;
-      setState({ state: "matched", pair: { ...d, kind: "call" }, messages: [] });
+      setPair({
+        pair_id: d.pair_id,
+        started_at: d.started_at,
+        end_allowed_at: d.end_allowed_at,
+        friend_request: "none",
+        friend_request_available_at: d.started_at + 60000,
+        partner: d.partner,
+        kind: "call",
+      });
       setPhase("calling");
       setError("");
+      setAudioBlocked(false);
       if (d.initiator) startCall(true);
       else setupLocal().catch((e) => setError(e.message));
+      refresh();
     };
     const onSignal = async (d) => {
       if (!pcRef.current && !d.data?.type) return;
@@ -72,14 +110,12 @@ export default function MatchCall() {
         if (data.type === "offer") {
           await setupLocal();
           await pcRef.current.setRemoteDescription(data.sdp);
-          remoteDescSet.current = true;
           const answer = await pcRef.current.createAnswer();
           await pcRef.current.setLocalDescription(answer);
           s.emit("call:signal", { pair_id: pairIdRef.current, data: { type: "answer", sdp: answer } });
           flushIce();
         } else if (data.type === "answer") {
           await pcRef.current.setRemoteDescription(data.sdp);
-          remoteDescSet.current = true;
           flushIce();
         } else if (data.type === "ice" && data.candidate) {
           if (pcRef.current.remoteDescription) await pcRef.current.addIceCandidate(data.candidate);
@@ -94,19 +130,29 @@ export default function MatchCall() {
       closeCall();
       setPhase("ended");
       setSeconds(0);
-      api("/anon/state").then((st) => setState(st)).catch(() => {});
+      refresh();
     };
     const onError = (e) => setError(e?.message || "Terjadi kesalahan");
 
+    s.on("anon:state", onState);
     s.on("anon:matched", onMatched);
     s.on("call:signal", onSignal);
     s.on("anon:ended", onEnded);
     s.on("anon:error", onError);
+    s.on("anon:friend-request", refresh);
+    s.on("anon:friend-request-answer", refresh);
+    s.on("friend:created", refresh);
+    s.on("connect_error", onError);
     return () => {
+      s.off("anon:state", onState);
       s.off("anon:matched", onMatched);
       s.off("call:signal", onSignal);
       s.off("anon:ended", onEnded);
       s.off("anon:error", onError);
+      s.off("anon:friend-request", refresh);
+      s.off("anon:friend-request-answer", refresh);
+      s.off("friend:created", refresh);
+      s.off("connect_error", onError);
       closeCall();
     };
   }, []);
@@ -117,30 +163,62 @@ export default function MatchCall() {
     return () => clearInterval(t);
   }, [phase]);
 
+  useEffect(() => {
+    if (phase !== "calling" && phase !== "connected") return;
+    const t = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(t);
+  }, [phase]);
+
+  function attachRemote(stream) {
+    remoteStreamRef.current = stream;
+    const el = audioRef.current;
+    if (!el) return;
+    if (el.srcObject !== stream) el.srcObject = stream;
+    el.play().then(() => setAudioBlocked(false)).catch(() => setAudioBlocked(true));
+  }
+
+  // Pastikan stream remote tetap terpasang ke elemen audio setelah render
+  useEffect(() => {
+    if (audioRef.current && remoteStreamRef.current && audioRef.current.srcObject !== remoteStreamRef.current) {
+      attachRemote(remoteStreamRef.current);
+    }
+  });
+
   async function setupLocal() {
     if (localStreamRef.current) return;
-    if (!navigator.mediaDevices?.getUserMedia) throw new Error("Browser tidak mendukung panggilan suara.");
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-    localStreamRef.current = stream;
-    const pc = new RTCPeerConnection(ICE);
-    pcRef.current = pc;
-    stream.getTracks().forEach((t) => pc.addTrack(t, stream));
-    pc.ontrack = () => setPhase("connected");
-    pc.onicecandidate = (ev) => {
-      if (ev.candidate) socketRef.current.emit("call:signal", { pair_id: pairIdRef.current, data: { type: "ice", candidate: ev.candidate } });
-    };
-    pc.onconnectionstatechange = () => {
-      if (pc.connectionState === "connected") setPhase("connected");
-      if (pc.connectionState === "failed" || pc.connectionState === "disconnected") {
-        setError("Koneksi panggilan terputus.");
-      }
-    };
+    if (localSetupPromise.current) return localSetupPromise.current;
+    localSetupPromise.current = (async () => {
+      if (!navigator.mediaDevices?.getUserMedia) throw new Error("Browser tidak mendukung panggilan suara.");
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      localStreamRef.current = stream;
+      const pc = new RTCPeerConnection(ICE);
+      pcRef.current = pc;
+      stream.getTracks().forEach((t) => pc.addTrack(t, stream));
+      pc.ontrack = (ev) => {
+        const remote = ev.streams?.[0] || new MediaStream([ev.track]);
+        attachRemote(remote);
+        setPhase("connected");
+      };
+      pc.onicecandidate = (ev) => {
+        if (ev.candidate) socketRef.current?.emit("call:signal", { pair_id: pairIdRef.current, data: { type: "ice", candidate: ev.candidate } });
+      };
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === "connected") setPhase("connected");
+        if (pc.connectionState === "failed") setError("Koneksi panggilan gagal. Coba panggilan lagi.");
+        if (pc.connectionState === "disconnected") setError("Koneksi panggilan terputus.");
+      };
+    })();
+    try {
+      await localSetupPromise.current;
+    } finally {
+      localSetupPromise.current = null;
+    }
   }
 
   function flushIce() {
     const list = pendingIce.current;
     pendingIce.current = [];
-    list.forEach((c) => pcRef.current.addIceCandidate(c).catch(() => {}));
+    list.forEach((c) => pcRef.current?.addIceCandidate(c).catch(() => {}));
   }
 
   async function startCall(initiator) {
@@ -165,18 +243,26 @@ export default function MatchCall() {
       localStreamRef.current.getTracks().forEach((t) => t.stop());
       localStreamRef.current = null;
     }
-    remoteDescSet.current = false;
+    if (audioRef.current) audioRef.current.srcObject = null;
+    remoteStreamRef.current = null;
     pendingIce.current = [];
+    setAudioBlocked(false);
   }
 
   function startSearch() {
     setError("");
+    setPair(null);
+    setPartner(null);
+    pairIdRef.current = null;
     setPhase("searching");
-    socketRef.current.emit("anon:queue", { kind: "call" });
+    const s = socketRef.current || connectSocket();
+    socketRef.current = s;
+    s.emit("anon:queue", { kind: "call" });
   }
 
   function cancelSearch() {
-    socketRef.current.emit("anon:cancel");
+    socketRef.current?.emit("anon:cancel");
+    setPair(null);
     setPhase("idle");
   }
 
@@ -187,25 +273,55 @@ export default function MatchCall() {
     setMuted(next);
   }
 
+  async function enableAudio() {
+    try {
+      await audioRef.current?.play();
+      setAudioBlocked(false);
+    } catch {
+      setError("Browser memblokir audio. Ketuk sekali lagi atau matikan mode senyap perangkat.");
+    }
+  }
+
+  async function pairAction(path) {
+    if (!pair) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api(path, { method: "POST" });
+      const st = await api("/anon/state");
+      applyState(st);
+    } catch (e) {
+      setError(e.message || "Gagal memproses permintaan.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function endCall() {
     setBusy(true);
+    setError("");
     try {
       await api("/anon/end", { method: "POST" });
-    } catch {}
+    } catch (e) {
+      setError(e.message || "Belum bisa mengakhiri panggilan.");
+      setBusy(false);
+      return;
+    }
     closeCall();
     setPhase("ended");
     setBusy(false);
-    api("/anon/state").then((st) => setState(st)).catch(() => {});
+    api("/anon/state").then(applyState).catch(() => {});
   }
 
   async function dismiss() {
     await api("/anon/dismiss", { method: "POST" }).catch(() => {});
     closeCall();
     setPartner(null);
+    setPair(null);
     pairIdRef.current = null;
     setSeconds(0);
     setPhase("idle");
-    api("/anon/state").then((st) => setState(st)).catch(() => {});
+    api("/anon/state").then(applyState).catch(() => {});
   }
 
   if (!me) return <PageLoading />;
@@ -232,8 +348,14 @@ export default function MatchCall() {
     );
   }
 
+  const canEnd = pair && now >= (pair.end_allowed_at || 0);
+  const canFriendReq = pair && now >= (pair.friend_request_available_at || 0);
+  const leftFriend = pair ? Math.max(0, Math.ceil(((pair.friend_request_available_at || 0) - now) / 1000)) : 0;
+  const fr = pair?.friend_request || "none";
+
   return (
     <div className="flex h-full flex-col bg-cream">
+      <audio ref={audioRef} autoPlay playsInline className="hidden" />
       <header className="safe-top flex items-center gap-2.5 border-b border-neutral-100 bg-white px-4 py-3">
         <Link
           to="/match"
@@ -304,13 +426,54 @@ export default function MatchCall() {
               {phase === "connected" ? `Terhubung · ${fmtDur(seconds)}` : "Menghubungkan panggilan…"}
             </p>
 
+            {audioBlocked && (
+              <Banner tone="info" icon={<Icon.Phone size={16} />} className="mt-4 w-full max-w-xs text-left">
+                Audio belum aktif. <button onClick={enableAudio} className="font-bold underline">Ketuk untuk mengaktifkan suara</button>.
+              </Banner>
+            )}
             {error && (
               <Banner tone="danger" icon={<Icon.X size={16} />} className="mt-4 w-full max-w-xs text-left">
                 {error}
               </Banner>
             )}
 
-            <div className="mt-10 flex items-center gap-4">
+            {/* Tambah teman, sama seperti Anon Chat */}
+            <div className="mt-5 flex w-full max-w-xs items-center justify-center">
+              {fr === "none" && (
+                <Button
+                  size="sm"
+                  variant="soft"
+                  onClick={() => pairAction(`/pairs/${pair.pair_id}/friend-request`)}
+                  disabled={busy || !canFriendReq}
+                  title={canFriendReq ? "Tambah teman" : "Bisa setelah panggilan 1 menit"}
+                >
+                  <Icon.UserPlus size={15} />
+                  {canFriendReq ? "Tambah teman" : `Tambah teman dalam ${leftFriend}s`}
+                </Button>
+              )}
+              {fr === "sent" && (
+                <span className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-neutral-100 px-3 text-xs font-semibold text-neutral-500">
+                  <Icon.Clock size={14} /> Permintaan terkirim · menunggu
+                </span>
+              )}
+              {fr === "received" && (
+                <div className="flex gap-2">
+                  <Button size="sm" onClick={() => pairAction(`/pairs/${pair.pair_id}/friend-request/accept`)} disabled={busy}>
+                    Terima teman
+                  </Button>
+                  <Button size="sm" variant="secondary" onClick={() => pairAction(`/pairs/${pair.pair_id}/friend-request/decline`)} disabled={busy}>
+                    Tolak
+                  </Button>
+                </div>
+              )}
+              {fr === "friends" && (
+                <span className="inline-flex h-9 items-center gap-1 rounded-xl bg-green-50 px-3 text-xs font-semibold text-green-700">
+                  <Icon.Check size={14} /> Sudah berteman
+                </span>
+              )}
+            </div>
+
+            <div className="mt-8 flex items-center gap-4">
               <button
                 onClick={toggleMute}
                 className={`grid h-16 w-16 place-items-center rounded-full border transition ${
@@ -322,14 +485,18 @@ export default function MatchCall() {
               </button>
               <button
                 onClick={endCall}
-                disabled={busy}
-                className="grid h-20 w-20 place-items-center rounded-full bg-red-500 text-white shadow-float transition hover:bg-red-600 active:scale-95 disabled:opacity-50"
+                disabled={busy || !canEnd}
+                className="grid h-20 w-20 place-items-center rounded-full bg-red-500 text-white shadow-float transition hover:bg-red-600 active:scale-95 disabled:opacity-40"
                 aria-label="Akhiri panggilan"
               >
                 <Icon.X size={30} />
               </button>
             </div>
-            <p className="mt-3 text-xs text-neutral-400">{muted ? "Mikrofon dibisukan" : "Mikrofon aktif"}</p>
+            <p className="mt-3 text-xs text-neutral-400">
+              {!canEnd
+                ? `Akhiri panggilan tersedia dalam ${Math.max(0, Math.ceil(((pair?.end_allowed_at || 0) - now) / 1000))}s`
+                : muted ? "Mikrofon dibisukan" : "Mikrofon aktif"}
+            </p>
           </div>
         )}
 

@@ -275,6 +275,23 @@ function publicPartner(u) {
   return { gender: u.gender, gender_label: GENDER_LABEL[u.gender] || "Anonim", age: calcAge(u.birth_date), label: anonLabel(u) };
 }
 
+function publicFriend(u, online = false) {
+  return {
+    id: u.id,
+    username: u.username || "",
+    display_name: u.display_name || "",
+    name: u.display_name || u.username || `Pengguna #${u.id}`,
+    photo: u.photo || null,
+    gender: u.gender,
+    gender_label: GENDER_LABEL[u.gender] || null,
+    age: calcAge(u.birth_date),
+    bio: u.bio || "",
+    vip: isVip(u),
+    online,
+    created_at: u.created_at,
+  };
+}
+
 function sign(user) {
   return jwt.sign({ id: user.id }, JWT_SECRET, { expiresIn: "30d" });
 }
@@ -402,6 +419,12 @@ function anonStateFor(me) {
     };
   }
 
+  // antrean berjalan lebih utama daripada pair lama yang belum ditutup
+  const waiting = waitingUsers.get(me);
+  if (waiting) {
+    return { state: "searching", queued_since: waiting.since, queue_kind: waiting.kind || "anon", pair: null, messages: [] };
+  }
+
   // pair terakhir yang sudah selesai dan belum ditutup
   const ended = db
     .prepare(
@@ -421,10 +444,6 @@ function anonStateFor(me) {
     };
   }
 
-  const waiting = waitingUsers.get(me);
-  if (waiting) {
-    return { state: "searching", queued_since: waiting.since, queue_kind: waiting.kind || "anon", pair: null, messages: [] };
-  }
   return { state: "idle", pair: null, messages: [] };
 }
 
@@ -866,6 +885,7 @@ app.post("/api/anon/end", auth, (req, res) => {
 });
 
 app.post("/api/anon/dismiss", auth, (req, res) => {
+  waitingUsers.delete(req.user.id);
   const p = db.prepare("SELECT * FROM pairs WHERE (user_a = ? OR user_b = ?) AND status != 'active' ORDER BY id DESC LIMIT 1").get(req.user.id, req.user.id);
   if (p) {
     if (p.user_a === req.user.id) db.prepare("UPDATE pairs SET dismissed_a = 1 WHERE id = ?").run(p.id);
@@ -1013,16 +1033,57 @@ app.get("/api/friends", auth, (req, res) => {
            AND sender_id = ? AND read_at IS NULL`
         )
         .get(req.user.id, r.friend_id, r.friend_id, req.user.id, r.friend_id).c;
+      const online = onlineUsers.has(r.friend_id);
       return {
         user_id: r.friend_id,
         origin: r.origin,
-        online: onlineUsers.has(r.friend_id),
-        last_message: last ? { mine: last.sender_id === req.user.id, body: last.body, created_at: last.created_at } : null,
+        online,
+        profile: publicFriend(u, online),
+        last_message: last
+          ? { mine: last.sender_id === req.user.id, body: last.body, image: last.image || null, created_at: last.created_at }
+          : null,
         unread_count: unread,
       };
     })
     .filter(Boolean);
   res.json({ friends: out });
+});
+
+app.get("/api/friends/:id", auth, (req, res) => {
+  const id = Number(req.params.id);
+  if (!isFriend(req.user.id, id)) return res.status(403).json({ error: "bukan teman" });
+  const u = userById(id);
+  if (!u) return res.status(404).json({ error: "Pengguna tidak ditemukan." });
+  const fr = db.prepare("SELECT created_at FROM friends WHERE user_id = ? AND friend_id = ?").get(req.user.id, id);
+  res.json({ friend: { ...publicFriend(u, onlineUsers.has(id)), friend_since: fr?.created_at || null } });
+});
+
+app.post("/api/friends/:id/report", auth, (req, res) => {
+  const id = Number(req.params.id);
+  if (!isFriend(req.user.id, id)) return res.status(403).json({ error: "bukan teman" });
+  const u = userById(id);
+  if (!u) return res.status(404).json({ error: "Pengguna tidak ditemukan." });
+  db.prepare("INSERT INTO reports (reporter_id, reported_id, pair_id, reason, created_at) VALUES (?, ?, NULL, ?, ?)").run(
+    req.user.id,
+    id,
+    clean(req.body?.reason || "").slice(0, 300),
+    Date.now()
+  );
+  res.json({ ok: true });
+});
+
+app.post("/api/friends/:id/block", auth, (req, res) => {
+  const id = Number(req.params.id);
+  if (!userById(id)) return res.status(404).json({ error: "Pengguna tidak ditemukan." });
+  db.prepare("INSERT OR IGNORE INTO blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)").run(req.user.id, id, Date.now());
+  db.prepare("DELETE FROM friends WHERE (user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)").run(
+    req.user.id,
+    id,
+    id,
+    req.user.id
+  );
+  socketsOf(id).forEach((s) => s.emit("friend:removed", { friend_id: req.user.id }));
+  res.json({ ok: true });
 });
 
 app.delete("/api/friends/:id", auth, (req, res) => {
@@ -1115,6 +1176,7 @@ function tryMatch(socket, user, kind = "anon") {
       if (!compatible(a, b)) continue;
     }
     waitingUsers.delete(id);
+    waitingUsers.delete(user.id);
     // buat pair baru
     const now = Date.now();
     const info = db
@@ -1168,6 +1230,9 @@ io.on("connection", (socket) => {
     if (waitingUsers.has(uid)) return;
     const active = db.prepare("SELECT 1 FROM pairs WHERE (user_a = ? OR user_b = ?) AND status = 'active'").get(uid, uid);
     if (active) return;
+    // tandai semua sesi selesai lama sebagai ditutup agar layar "chat selesai" tidak muncul lagi
+    db.prepare("UPDATE pairs SET dismissed_a = 1 WHERE user_a = ? AND status != 'active'").run(uid);
+    db.prepare("UPDATE pairs SET dismissed_b = 1 WHERE user_b = ? AND status != 'active'").run(uid);
     const u = userById(uid);
     if (!u.birth_date || !u.gender) return socket.emit("anon:error", { code: "onboarding_required" });
     if (kind === "call" && !isVip(u)) {

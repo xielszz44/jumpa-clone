@@ -10,6 +10,7 @@ import Matches from "./pages/Matches.jsx";
 import Chat from "./pages/Chat.jsx";
 import Friends from "./pages/Friends.jsx";
 import FriendChat from "./pages/FriendChat.jsx";
+import FriendProfile from "./pages/FriendProfile.jsx";
 import Profile from "./pages/Profile.jsx";
 import Settings from "./pages/Settings.jsx";
 import Vip from "./pages/Vip.jsx";
@@ -60,6 +61,7 @@ export default function App() {
         <Route path="/obrolan" element={<Matches />} />
         <Route path="/chat/:id" element={<Chat />} />
         <Route path="/teman" element={<Friends />} />
+        <Route path="/teman/:id/profil" element={<FriendProfile />} />
         <Route path="/teman/:id" element={<FriendChat />} />
         <Route path="/profil" element={<Profile />} />
         <Route path="/profil/edit" element={<EditProfile />} />

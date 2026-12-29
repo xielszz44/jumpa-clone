@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../lib/api.js";
-import { useAuth } from "../lib/auth.jsx";
 import { connectSocket } from "../lib/socket.js";
+import { useAuth } from "../lib/auth.jsx";
 import { Icon } from "../components/Icons.jsx";
 import {
   Avatar,
@@ -145,10 +145,16 @@ export default function Match() {
 
   function startSearch() {
     setError("");
-    socketRef.current.emit("anon:queue");
+    setState({ state: "searching", pair: null, messages: [], queued_since: Date.now() });
+    setMessages([]);
+    const s = socketRef.current || connectSocket();
+    socketRef.current = s;
+    s.emit("anon:queue");
   }
   function cancelSearch() {
-    socketRef.current.emit("anon:cancel");
+    socketRef.current?.emit("anon:cancel");
+    setState({ state: "idle", pair: null, messages: [] });
+    setMessages([]);
   }
   function send(e) {
     e.preventDefault();
@@ -418,7 +424,23 @@ export default function Match() {
               <Button size="lg" onClick={startSearch} disabled={busy} className="flex-1">
                 <Icon.Spark size={17} /> Cari lagi
               </Button>
-              <Button size="lg" variant="secondary" onClick={() => doAction("/anon/dismiss")} disabled={busy}>
+              <Button
+                size="lg"
+                variant="secondary"
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  try {
+                    await api("/anon/dismiss", { method: "POST" });
+                    setState({ state: "idle", pair: null, messages: [] });
+                    setMessages([]);
+                  } catch (err) {
+                    setError(err.message);
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
                 Selesai
               </Button>
             </div>

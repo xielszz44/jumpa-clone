@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../lib/api.js";
 import { connectSocket } from "../lib/socket.js";
 import { Icon } from "../components/Icons.jsx";
@@ -22,6 +22,7 @@ function Bubble({ m }) {
           <img src={m.image} alt="Gambar" className="mb-1.5 max-h-64 w-full rounded-xl object-cover" />
         )}
         {m.body && <p className="break-words whitespace-pre-wrap">{m.body}</p>}
+        {!m.body && m.image && <p className="text-[12px] opacity-70">Gambar</p>}
         <p className={`mt-1 text-[10px] ${m.mine ? "text-white/70" : "text-neutral-400"}`}>{timeLabel(m.created_at)}</p>
       </div>
     </div>
@@ -33,7 +34,7 @@ export default function FriendChat() {
   const navigate = useNavigate();
   const [messages, setMessages] = useState([]);
   const [text, setText] = useState("");
-  const [online, setOnline] = useState(false);
+  const [profile, setProfile] = useState(null);
   const [confirming, setConfirming] = useState(false);
   const bottomRef = useRef(null);
 
@@ -42,11 +43,8 @@ export default function FriendChat() {
     api(`/friends/${id}/messages`)
       .then((d) => !cancelled && setMessages(d.messages))
       .catch(() => navigate("/teman"));
-    api("/friends")
-      .then((d) => {
-        const f = d.friends.find((x) => String(x.user_id) === String(id));
-        if (f) setOnline(f.online);
-      })
+    api(`/friends/${id}`)
+      .then((d) => !cancelled && setProfile(d.friend))
       .catch(() => {});
     const s = connectSocket();
     const onMsg = (d) => {
@@ -100,9 +98,17 @@ export default function FriendChat() {
     <div className="flex h-full flex-col bg-cream">
       <ChatTop
         backTo="/teman"
-        avatar={<Avatar label="T" size={40} tone="neutral" online={online} />}
-        title="Teman"
-        subtitle={online ? "online" : "offline"}
+        avatar={
+          <Avatar
+            label={(profile?.display_name || profile?.username || "T")[0].toUpperCase()}
+            src={profile?.photo}
+            size={40}
+            tone={profile?.gender === "F" ? "brand" : "neutral"}
+            online={profile?.online}
+          />
+        }
+        title={profile?.display_name || profile?.username || "Teman"}
+        subtitle={profile?.online ? "online" : "offline"}
         actions={
           confirming ? (
             <div className="flex items-center gap-1.5">
@@ -114,13 +120,24 @@ export default function FriendChat() {
               </Button>
             </div>
           ) : (
-            <button
-              onClick={() => setConfirming(true)}
-              className="grid h-10 w-10 place-items-center rounded-xl text-neutral-400 transition hover:bg-red-50 hover:text-red-600"
-              aria-label="Hapus teman"
-            >
-              <Icon.Trash size={18} />
-            </button>
+            <>
+              <Link
+                to={`/teman/${id}/profil`}
+                className="grid h-10 w-10 place-items-center rounded-xl text-neutral-400 transition hover:bg-neutral-100 hover:text-brand"
+                aria-label="Lihat detail profil"
+                title="Detail profil"
+              >
+                <Icon.User size={18} />
+              </Link>
+              <button
+                onClick={() => setConfirming(true)}
+                className="grid h-10 w-10 place-items-center rounded-xl text-neutral-400 transition hover:bg-red-50 hover:text-red-600"
+                aria-label="Hapus teman"
+                title="Hapus teman"
+              >
+                <Icon.Trash size={18} />
+              </button>
+            </>
           )
         }
       />
