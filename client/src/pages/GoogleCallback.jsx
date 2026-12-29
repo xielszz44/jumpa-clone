@@ -9,9 +9,10 @@ export default function GoogleCallback() {
   const [error, setError] = useState("");
 
   useEffect(() => {
+    const search = window.location.search || "";
     const hash = window.location.hash || "";
     const qIndex = hash.indexOf("?");
-    const params = new URLSearchParams(qIndex >= 0 ? hash.slice(qIndex + 1) : "");
+    const params = new URLSearchParams(search.length > 1 ? search : qIndex >= 0 ? hash.slice(qIndex + 1) : "");
     const token = params.get("token");
     if (!token) {
       setError("Token login tidak ditemukan.");

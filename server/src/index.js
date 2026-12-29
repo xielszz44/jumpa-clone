@@ -318,7 +318,7 @@ app.get("/api/auth/google/callback", async (req, res) => {
     const user = upsertGoogleUser(info.sub, info.email);
     const token = sign(user);
     // kirim token ke frontend lewat fragment
-    res.redirect(`/#/login-google?token=${encodeURIComponent(token)}`);
+    res.redirect(`${PUBLIC_URL}/login-google?token=${encodeURIComponent(token)}`);
   } catch (e) {
     res.status(400).send("Gagal masuk dengan Google. Coba lagi.");
   }
