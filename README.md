@@ -1,6 +1,6 @@
-# Jumpa Clone — Dating App Anonim (18+)
+# NgobrolYuk — Dating App Anonim (18+)
 
-Clone konsep https://app.jumpa.chat/ : match dengan orang anonim → chat realtime → blokir/lapor.
+Konsep mirip https://app.jumpa.chat/ : match dengan orang anonim → chat realtime → blokir/lapor.
 
 ## Struktur
 

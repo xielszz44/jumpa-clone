@@ -21,7 +21,7 @@ export default function Landing() {
               <Icon.Heart size={28} />
             </span>
             <div>
-              <p className="text-2xl font-black tracking-tight">Jumpa</p>
+              <p className="text-2xl font-black tracking-tight">NgobrolYuk</p>
               <p className="text-xs text-neutral-500">ngobrol dulu, kenal kemudian</p>
             </div>
           </div>

@@ -16,6 +16,8 @@ import Vip from "./pages/Vip.jsx";
 import MatchCall from "./pages/MatchCall.jsx";
 import EditProfile from "./pages/EditProfile.jsx";
 import Checkin from "./pages/Checkin.jsx";
+import Payment from "./pages/Payment.jsx";
+import Admin from "./pages/Admin.jsx";
 
 function Protected({ children }) {
   const { user, loading } = useAuth();
@@ -36,6 +38,7 @@ export default function App() {
       <Route path="/" element={<Landing />} />
       <Route path="/masuk" element={<Auth />} />
       <Route path="/login-google" element={<GoogleCallback />} />
+      <Route path="/admin" element={<Admin />} />
       <Route
         path="/mulai"
         element={
@@ -64,6 +67,7 @@ export default function App() {
         <Route path="/pengaturan" element={<Settings />} />
         <Route path="/vip" element={<Vip />} />
         <Route path="/call" element={<MatchCall />} />
+        <Route path="/bayar/:ref" element={<Payment />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

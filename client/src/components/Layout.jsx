@@ -36,7 +36,10 @@ export default function Layout() {
   const navigate = useNavigate();
   const location = useLocation();
   const isChat =
-    location.pathname.startsWith("/chat/") || location.pathname.startsWith("/teman/") || location.pathname === "/call";
+    location.pathname.startsWith("/chat/") || location.pathname.startsWith("/teman/") || location.pathname === "/call" ||
+    location.pathname.startsWith("/bayar/") ||
+    location.pathname === "/profil/edit" ||
+    location.pathname === "/checkin";
 
   useEffect(() => {
     connectSocket();

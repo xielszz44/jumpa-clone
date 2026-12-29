@@ -126,5 +126,35 @@ ensureColumn("friend_messages", "image", "image TEXT");
 ensureColumn("friend_messages", "kind", "kind TEXT NOT NULL DEFAULT 'text'");
 ensureColumn("pairs", "kind", "kind TEXT NOT NULL DEFAULT 'anon'");
 ensureColumn("users", "display_name", "display_name TEXT DEFAULT ''");
+ensureColumn("users", "is_admin", "is_admin INTEGER NOT NULL DEFAULT 0");
+ensureColumn("users", "banned_until", "banned_until INTEGER NOT NULL DEFAULT 0");
+ensureColumn("users", "ban_reason", "ban_reason TEXT DEFAULT ''");
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS payments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  reference_id TEXT UNIQUE NOT NULL,
+  user_id INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  pack_id TEXT,
+  coins INTEGER DEFAULT 0,
+  amount INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  method TEXT,
+  pay_url TEXT,
+  qr_string TEXT,
+  expires_at TEXT,
+  paid_at INTEGER,
+  credited INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_payments_user ON payments(user_id, id);
+
+CREATE TABLE IF NOT EXISTS app_config (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+`);
 
 export default db;

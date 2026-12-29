@@ -64,7 +64,7 @@ export default function Auth() {
           <span className="grid h-12 w-12 place-items-center rounded-2xl bg-brand-50 text-brand">
             <Icon.Heart size={24} />
           </span>
-          <h1 className="mt-4 text-[30px] font-black tracking-tight">Masuk ke Jumpa</h1>
+          <h1 className="mt-4 text-[30px] font-black tracking-tight">Masuk ke NgobrolYuk</h1>
           <p className="mt-1.5 text-sm leading-relaxed text-neutral-600">
             Gunakan akun Google. Tidak perlu password, tidak perlu nama tampilan.
           </p>

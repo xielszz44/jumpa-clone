@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { api } from "../lib/api.js";
 import { useAuth } from "../lib/auth.jsx";
 import { Icon } from "../components/Icons.jsx";
@@ -18,6 +18,7 @@ const PERKS = [
 
 export default function Vip() {
   const { user, setUser } = useAuth();
+  const navigate = useNavigate();
   const [data, setData] = useState(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -55,12 +56,9 @@ export default function Vip() {
     setOk("");
     try {
       const d = await api("/vip/coins/buy", { method: "POST", body: { pack } });
-      setUser(d.user);
-      setOk(`+${d.added} koin berhasil ditambahkan.`);
-      await load();
+      navigate(`/bayar/${encodeURIComponent(d.payment.reference_id)}`, { state: { payment: d.payment, pack } });
     } catch (err) {
       setError(err.message);
-    } finally {
       setBusy("");
     }
   }
@@ -216,13 +214,13 @@ export default function Vip() {
                 <span className="text-base font-black text-ink">{pack.coins}</span>
                 <span className="text-[11px] text-neutral-500">koin</span>
                 <span className="mt-0.5 rounded-full bg-brand-50 px-2 py-0.5 text-[11px] font-bold text-brand">
-                  ${pack.price_usd}
+                  {pack.price_idr ? `Rp${Number(pack.price_idr).toLocaleString("id-ID")}` : `$${pack.price_usd}`}
                 </span>
               </button>
             ))}
           </div>
           <p className="mt-2 text-center text-[11px] text-neutral-400">
-            Top-up ini simulasi pembayaran untuk pengujian. Koin langsung masuk ke saldo.
+            Pembayaran aman via <b>BorderPay</b> (QRIS / Virtual Account). Koin masuk otomatis setelah pembayaran terverifikasi.
           </p>
         </section>
 
