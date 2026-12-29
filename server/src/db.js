@@ -3,7 +3,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const db = new DatabaseSync(path.join(__dirname, "..", "data.db"));
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, "..");
+const db = new DatabaseSync(path.join(DATA_DIR, "data.db"));
 db.exec("PRAGMA journal_mode = WAL");
 db.exec("PRAGMA foreign_keys = ON");
 
