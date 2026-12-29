@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../lib/api.js";
+import { Icon } from "../components/Icons.jsx";
+import { Avatar, Button, EmptyState, PageHeader, PageLoading } from "../components/ui.jsx";
 
 function fmtTime(ts) {
   const diff = Date.now() - ts;
@@ -23,60 +25,97 @@ export default function Matches() {
       .catch(() => {});
   }, []);
 
-  if (!state) return <div className="p-8 text-center text-neutral-500">Memuat…</div>;
+  if (!state) return <PageLoading />;
 
   const hasActive = state.state === "matched";
 
   return (
-    <div className="p-5">
-      <h1 className="text-xl font-black">Obrolan</h1>
+    <div className="pb-6">
+      <PageHeader
+        title="Obrolan"
+        subtitle="Riwayat sesi & teman kamu"
+        right={
+          <Link to="/match">
+            <Button size="sm" variant="soft">
+              <Icon.Spark size={15} /> Anon
+            </Button>
+          </Link>
+        }
+      />
 
-      {hasActive ? (
-        <Link to="/match" className="mt-4 flex items-center gap-3 rounded-2xl border border-brand/30 bg-brand/5 p-4">
-          <span className="grid h-10 w-10 place-items-center rounded-full bg-brand text-white">💬</span>
-          <div className="flex-1">
-            <p className="font-semibold">{state.pair.partner.label}</p>
-            <p className="text-xs text-neutral-500">Chat anonim sedang berjalan</p>
+      <div className="px-5">
+        {hasActive ? (
+          <Link
+            to="/match"
+            className="mt-2 flex items-center gap-3 rounded-2xl border border-brand-100 bg-brand-50 p-3.5 transition hover:bg-brand-100 animate-fade-up"
+          >
+            <span className="grid h-11 w-11 place-items-center rounded-full bg-brand text-white">
+              <Icon.Chat size={20} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm font-bold">{state.pair.partner.label}</p>
+              <p className="text-xs text-brand-700">Chat anonim sedang berjalan</p>
+            </div>
+            <Icon.ChevronRight size={18} className="text-brand" />
+          </Link>
+        ) : (
+          <div className="mt-2 flex items-center gap-2.5 rounded-2xl bg-neutral-50 p-3.5 text-[13px] text-neutral-500">
+            <Icon.Info size={17} className="shrink-0 text-neutral-400" />
+            Chat anonim hanya berlangsung selama sesi. Kalau cocok, ajak berteman sebelum chat berakhir.
           </div>
-          <span className="text-brand">→</span>
-        </Link>
-      ) : (
-        <p className="mt-2 text-sm text-neutral-600">
-          Chat anonim hanya berlangsung selama sesi. Kalau cocok, ajak berteman sebelum chat berakhir.
-        </p>
-      )}
+        )}
 
-      <h2 className="mt-8 text-sm font-semibold uppercase tracking-wide text-neutral-500">Teman ({friends.length})</h2>
-      {friends.length === 0 ? (
-        <p className="mt-3 rounded-2xl border border-dashed border-neutral-300 p-6 text-center text-sm text-neutral-500">
-          Belum ada teman. Mulai Anon Chat, lalu tekan <b>Tambah teman</b> setelah ngobrol lebih dari 1 menit.
-        </p>
-      ) : (
-        <ul className="mt-3 divide-y divide-neutral-100">
-          {friends.map((f) => (
-            <li key={f.user_id}>
-              <Link to={`/teman/${f.user_id}`} className="flex items-center gap-3 py-3 hover:bg-neutral-50">
-                <span className="grid h-11 w-11 place-items-center rounded-full bg-neutral-200 text-lg">👤</span>
-                <div className="min-w-0 flex-1">
-                  <p className="truncate font-semibold">
-                    Teman {f.online ? <span className="text-xs font-normal text-green-600">● online</span> : null}
-                  </p>
-                  <p className="truncate text-sm text-neutral-500">
-                    {f.last_message ? `${f.last_message.mine ? "Kamu: " : ""}${f.last_message.body}` : "Belum ada pesan"}
-                  </p>
-                </div>
-                {f.unread_count > 0 && (
-                  <span className="rounded-full bg-brand px-2 py-0.5 text-xs font-bold text-white">{f.unread_count}</span>
-                )}
+        <div className="mt-7 flex items-center justify-between">
+          <h2 className="text-xs font-bold uppercase tracking-widest text-neutral-400">
+            Teman · {friends.length}
+          </h2>
+        </div>
+
+        {friends.length === 0 ? (
+          <EmptyState
+            icon={<Icon.Users size={26} />}
+            title="Belum ada teman"
+            desc="Mulai Anon Chat, lalu tekan Tambah teman setelah ngobrol lebih dari 1 menit."
+            action={
+              <Link to="/match" className="block">
+                <Button className="w-full">Mulai Anon Chat</Button>
               </Link>
-            </li>
-          ))}
-        </ul>
-      )}
-
-      <Link to="/match" className="mt-8 block rounded-2xl bg-brand py-4 text-center font-semibold text-white">
-        Mulai Anon Chat
-      </Link>
+            }
+          />
+        ) : (
+          <ul className="mt-2 space-y-1.5">
+            {friends.map((f, i) => (
+              <li key={f.user_id} className="animate-fade-up" style={{ animationDelay: `${i * 30}ms` }}>
+                <Link
+                  to={`/teman/${f.user_id}`}
+                  className="flex items-center gap-3 rounded-2xl p-2.5 transition hover:bg-neutral-50 active:bg-neutral-100"
+                >
+                  <Avatar label="T" size={44} tone="neutral" online={f.online} />
+                  <div className="min-w-0 flex-1">
+                    <p className="flex items-center gap-2 text-sm font-bold">
+                      Teman
+                      {f.online && <span className="text-[11px] font-semibold text-green-600">online</span>}
+                    </p>
+                    <p className="truncate text-[13px] text-neutral-500">
+                      {f.last_message
+                        ? `${f.last_message.mine ? "Kamu: " : ""}${f.last_message.body}`
+                        : "Belum ada pesan"}
+                    </p>
+                  </div>
+                  {f.unread_count > 0 && (
+                    <span className="grid h-5 min-w-5 place-items-center rounded-full bg-brand px-1.5 text-[11px] font-bold text-white">
+                      {f.unread_count}
+                    </span>
+                  )}
+                  {f.last_message && (
+                    <span className="shrink-0 text-[11px] text-neutral-400">{fmtTime(f.last_message.created_at)}</span>
+                  )}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
     </div>
   );
 }

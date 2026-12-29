@@ -1,8 +1,18 @@
 import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
 import { api } from "../lib/api.js";
 import { useAuth } from "../lib/auth.jsx";
 import { connectSocket } from "../lib/socket.js";
+import { Icon } from "../components/Icons.jsx";
+import {
+  Avatar,
+  Banner,
+  Button,
+  ChatTop,
+  EmptyState,
+  PageLoading,
+  Sheet,
+  inputCls,
+} from "../components/ui.jsx";
 
 function fmtDur(sec) {
   if (sec < 60) return `${sec} dtk`;
@@ -28,6 +38,21 @@ function Countdown({ until, onDone }) {
   return <>{left}</>;
 }
 
+function Bubble({ m }) {
+  return (
+    <div className={`flex ${m.mine ? "justify-end" : "justify-start"} animate-fade-up`}>
+      <div
+        className={`max-w-[82%] rounded-2xl px-4 py-2.5 text-[14px] leading-relaxed shadow-sm ${
+          m.mine ? "rounded-br-md bg-brand text-white" : "rounded-bl-md bg-white text-ink border border-neutral-100"
+        }`}
+      >
+        <p className="break-words whitespace-pre-wrap">{m.body}</p>
+        <p className={`mt-1 text-[10px] ${m.mine ? "text-white/70" : "text-neutral-400"}`}>{timeLabel(m.created_at)}</p>
+      </div>
+    </div>
+  );
+}
+
 export default function Match() {
   const { user } = useAuth();
   const [state, setState] = useState(null);
@@ -36,7 +61,7 @@ export default function Match() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [typing, setTyping] = useState(false);
-  const [menu, setMenu] = useState(null); // 'filter' | 'report' | 'block'
+  const [menu, setMenu] = useState(null); // 'filter' | 'report'
   const [filter, setFilter] = useState(null);
   const [reportReason, setReportReason] = useState("");
   const [now, setNow] = useState(Date.now());
@@ -60,13 +85,24 @@ export default function Match() {
     const onState = (d) => { setState(d); if (d.messages) setMessages(d.messages); };
     const onSearching = (d) => setState((st) => ({ ...(st || {}), state: "searching", queued_since: d.queued_since }));
     const onMatched = (d) => {
-      setState({ state: "matched", pair: { pair_id: d.pair_id, partner: d.partner, started_at: d.started_at, end_allowed_at: d.end_allowed_at, friend_request: "none", friend_request_available_at: d.started_at + 60000 }, messages: [] });
+      setState({
+        state: "matched",
+        pair: {
+          pair_id: d.pair_id,
+          partner: d.partner,
+          started_at: d.started_at,
+          end_allowed_at: d.end_allowed_at,
+          friend_request: "none",
+          friend_request_available_at: d.started_at + 60000,
+        },
+        messages: [],
+      });
       setMessages([]);
     };
     const onMsg = (d) => {
       setMessages((prev) => (prev.some((m) => m.id === d.message.id) ? prev : [...prev, d.message]));
     };
-    const onTyping = (d) => {
+    const onTyping = () => {
       setTyping(true);
       clearTimeout(typingTimer.current);
       typingTimer.current = setTimeout(() => setTyping(false), 3000);
@@ -150,7 +186,7 @@ export default function Match() {
     startSearch();
   }
 
-  if (!state) return <div className="p-8 text-center text-neutral-500">Memuat…</div>;
+  if (!state) return <PageLoading />;
 
   const pair = state.pair;
   const isChat = state.state === "matched";
@@ -158,238 +194,334 @@ export default function Match() {
   const canFriendReq = pair && now >= (pair.friend_request_available_at || 0);
   const leftFriend = pair ? Math.max(0, Math.ceil(((pair.friend_request_available_at || 0) - now) / 1000)) : 0;
 
-  return (
-    <div className="flex h-full flex-col">
-      {isChat ? (
-        <>
-          <header className="flex items-center gap-3 border-b border-neutral-100 px-4 py-3">
-            <Link to="/obrolan" className="rounded-lg px-2 py-2 text-neutral-500 hover:bg-neutral-100" aria-label="Kembali">
-              ←
-            </Link>
-            <div className="min-w-0 flex-1">
-              <p className="truncate font-semibold">{pair.partner.label}</p>
-              <p className="text-xs text-neutral-500">Anon</p>
-            </div>
-            {pair.friend_request === "none" && (
+  if (isChat) {
+    return (
+      <div className="flex h-full flex-col bg-cream">
+        <ChatTop
+          backTo="/obrolan"
+          avatar={<Avatar label={(pair.partner.gender_label || "?")[0]} size={40} />}
+          title={pair.partner.label}
+          subtitle={typing ? "sedang mengetik…" : "Anon · belum dikenal"}
+          actions={
+            <>
+              {pair.friend_request === "none" && (
+                <Button
+                  size="sm"
+                  variant="soft"
+                  onClick={() => doAction(`/pairs/${pair.pair_id}/friend-request`)}
+                  disabled={busy || !canFriendReq}
+                  title={canFriendReq ? "Tambah teman" : `Bisa setelah ngobrol 1 menit`}
+                >
+                  <Icon.UserPlus size={15} />
+                  {canFriendReq ? "Teman" : `${leftFriend}s`}
+                </Button>
+              )}
+              {pair.friend_request === "sent" && (
+                <span className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-neutral-100 px-3 text-xs font-semibold text-neutral-500">
+                  <Icon.Clock size={14} /> Menunggu
+                </span>
+              )}
+              {pair.friend_request === "received" && (
+                <>
+                  <Button size="sm" onClick={() => doAction(`/pairs/${pair.pair_id}/friend-request/accept`)} disabled={busy}>
+                    Terima
+                  </Button>
+                  <Button size="sm" variant="secondary" onClick={() => doAction(`/pairs/${pair.pair_id}/friend-request/decline`)} disabled={busy}>
+                    Tolak
+                  </Button>
+                </>
+              )}
+              {pair.friend_request === "friends" && (
+                <span className="inline-flex h-9 items-center gap-1 rounded-xl bg-green-50 px-3 text-xs font-semibold text-green-700">
+                  <Icon.Check size={14} /> Berteman
+                </span>
+              )}
               <button
-                onClick={() => doAction(`/pairs/${pair.pair_id}/friend-request`)}
-                disabled={busy || !canFriendReq}
-                className="rounded-lg px-3 py-2 text-sm font-semibold text-brand hover:bg-brand/10 disabled:text-neutral-400"
-                title={canFriendReq ? "Tambah teman" : `Bisa setelah ngobrol 1 menit (${leftFriend}s)`}
+                onClick={() => setMenu("report")}
+                className="grid h-10 w-10 place-items-center rounded-xl text-neutral-400 transition hover:bg-neutral-100 hover:text-neutral-600"
+                aria-label="Lapor"
               >
-                {canFriendReq ? "Tambah teman" : `+ teman (${leftFriend}s)`}
+                <Icon.Flag size={18} />
               </button>
-            )}
-            {pair.friend_request === "sent" && (
-              <span className="rounded-lg px-3 py-2 text-xs text-neutral-500" title="Menunggu jawaban">
-                Menunggu jawaban…
-              </span>
-            )}
-            {pair.friend_request === "received" && (
-              <div className="flex gap-1">
-                <button onClick={() => doAction(`/pairs/${pair.pair_id}/friend-request/accept`)} disabled={busy} className="rounded-lg bg-brand px-3 py-2 text-xs font-semibold text-white">
-                  Terima
-                </button>
-                <button onClick={() => doAction(`/pairs/${pair.pair_id}/friend-request/decline`)} disabled={busy} className="rounded-lg border border-neutral-300 px-3 py-2 text-xs font-semibold">
-                  Tolak
-                </button>
-              </div>
-            )}
-            {pair.friend_request === "friends" && <span className="text-xs text-green-600">Berteman ✓</span>}
-            <button onClick={() => setMenu("report")} className="rounded-lg px-2 py-2 text-neutral-500 hover:bg-neutral-100" aria-label="Lapor">
-              ⚑
-            </button>
-            <button
-              onClick={() => doAction("/anon/end")}
-              disabled={busy || !canEnd}
-              className="rounded-lg px-3 py-2 text-sm font-semibold text-red-600 hover:bg-red-50 disabled:text-neutral-400"
-            >
-              {canEnd ? "Akhiri" : <Countdown until={pair.end_allowed_at} onDone={() => setNow(Date.now())} />}
-            </button>
-          </header>
+              <Button
+                size="sm"
+                variant="danger"
+                onClick={() => doAction("/anon/end")}
+                disabled={busy || !canEnd}
+              >
+                {canEnd ? "Akhiri" : <Countdown until={pair.end_allowed_at} onDone={() => setNow(Date.now())} />}
+              </Button>
+            </>
+          }
+        />
 
+        <div className="flex flex-col gap-2 px-4 pt-3">
           {pair.friend_request === "sent" && (
-            <p className="mx-4 mt-3 rounded-xl bg-neutral-100 px-4 py-2 text-xs text-neutral-600">
+            <Banner tone="neutral" icon={<Icon.Info size={16} />}>
               Menunggu jawaban. Kalau dia belum membalas sampai chat berakhir, permintaan batal otomatis.
-            </p>
+            </Banner>
           )}
           {pair.friend_request === "received" && (
-            <p className="mx-4 mt-3 rounded-xl bg-brand/10 px-4 py-2 text-xs text-brand">
-              {pair.partner.label} mengajak berteman. Terima atau tolak dari tombol di atas.
+            <Banner tone="info" icon={<Icon.UserPlus size={16} />}>
+              {pair.partner.label} mengajak berteman.
+            </Banner>
+          )}
+          {error && (
+            <Banner tone="danger" icon={<Icon.X size={16} />}>
+              {error}
+            </Banner>
+          )}
+        </div>
+
+        <div className="chat-scroll flex-1 space-y-2 overflow-y-auto px-4 py-4">
+          {messages.length === 0 && (
+            <div className="flex flex-col items-center pt-10 text-center">
+              <span className="grid h-14 w-14 place-items-center rounded-2xl bg-brand-50 text-brand">
+                <Icon.Chat size={26} />
+              </span>
+              <p className="mt-3 text-sm font-semibold text-neutral-600">Belum ada pesan</p>
+              <p className="mt-1 max-w-[240px] text-xs text-neutral-400">Mulai dengan sapaan hangat 👋</p>
+            </div>
+          )}
+          {messages.map((m) => (
+            <Bubble key={m.id} m={m} />
+          ))}
+          {typing && (
+            <div className="flex items-center gap-2 pl-1 text-xs text-neutral-400">
+              <span className="flex gap-1">
+                <span className="dot h-1.5 w-1.5 rounded-full bg-brand" />
+                <span className="dot h-1.5 w-1.5 rounded-full bg-brand" />
+                <span className="dot h-1.5 w-1.5 rounded-full bg-brand" />
+              </span>
+              {pair.partner.label} sedang mengetik
+            </div>
+          )}
+          <div ref={bottomRef} />
+        </div>
+
+        <form onSubmit={send} className="safe-bottom flex items-center gap-2 border-t border-neutral-100 bg-white px-3 pt-2.5">
+          <input
+            value={text}
+            onChange={(e) => { setText(e.target.value); onType(); }}
+            maxLength={1000}
+            placeholder="Tulis pesan…"
+            className="h-11 flex-1 rounded-2xl border border-neutral-200 bg-neutral-50 px-4 text-sm outline-none transition focus:border-brand-400 focus:bg-white focus:ring-4 focus:ring-brand-100"
+          />
+          <Button type="submit" size="icon" disabled={!text.trim()} className="h-11 w-11 rounded-2xl" aria-label="Kirim">
+            <Icon.Send size={18} />
+          </Button>
+        </form>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex h-full flex-col bg-cream">
+      <div className="chat-scroll flex-1 overflow-y-auto">
+        {state.state === "idle" && (
+          <div className="flex h-full flex-col items-center justify-center px-6 text-center animate-fade-up">
+            <span className="relative grid h-28 w-28 place-items-center rounded-full bg-gradient-to-br from-brand-400 to-brand-600 text-white shadow-float">
+              <Icon.Spark size={44} />
+            </span>
+            <h1 className="mt-6 text-[26px] font-black leading-tight tracking-tight">
+              Siapa yang akan kamu
+              <br />
+              temui hari ini?
+            </h1>
+            <p className="mt-2 max-w-[280px] text-sm leading-relaxed text-neutral-600">
+              Kamu dipasangkan acak dengan orang yang sedang online. Mereka hanya melihat gender dan umurmu.
             </p>
-          )}
-          {error && <p className="mx-4 mt-3 rounded-xl bg-red-50 px-4 py-2 text-xs text-red-600">{error}</p>}
 
-          <div className="chat-scroll flex-1 space-y-2 overflow-y-auto p-4">
-            {messages.length === 0 && (
-              <p className="mt-10 text-center text-sm text-neutral-500">Belum ada pesan. Mulai dengan sapaan hangat 👋</p>
+            <div className="mt-8 flex w-full max-w-xs gap-2">
+              <Button size="lg" onClick={startSearch} disabled={busy} className="flex-1">
+                <Icon.Spark size={18} /> Mulai chat
+              </Button>
+              <Button size="lg" variant="secondary" onClick={openFilter} disabled={busy} className="w-14 px-0" aria-label="Filter pasangan">
+                <Icon.Sliders size={20} />
+              </Button>
+            </div>
+
+            <div className="mt-6 flex items-center gap-2 text-[11px] text-neutral-400">
+              <span className="flex items-center gap-1"><Icon.Lock size={13} /> Tanpa nama</span>
+              <span>·</span>
+              <span className="flex items-center gap-1"><Icon.Shield size={13} /> 18+</span>
+              <span>·</span>
+              <span>acak, realtime</span>
+            </div>
+          </div>
+        )}
+
+        {state.state === "searching" && (
+          <div className="flex h-full flex-col items-center justify-center px-6 text-center animate-fade-up">
+            <span className="relative grid h-28 w-28 place-items-center rounded-full bg-brand-50 text-brand radar">
+              <Icon.Search size={42} />
+            </span>
+            <h1 className="mt-8 text-[24px] font-black tracking-tight">Mencari teman ngobrol…</h1>
+            <p className="mt-2 max-w-[260px] text-sm leading-relaxed text-neutral-600">
+              Tunggu sebentar, kami sedang mencari pasangan untukmu.
+            </p>
+            <div className="mt-8 flex items-center gap-1.5">
+              <span className="dot h-2.5 w-2.5 rounded-full bg-brand" />
+              <span className="dot h-2.5 w-2.5 rounded-full bg-brand" />
+              <span className="dot h-2.5 w-2.5 rounded-full bg-brand" />
+            </div>
+            <Button variant="secondary" size="lg" onClick={cancelSearch} disabled={busy} className="mt-8 w-full max-w-xs">
+              Batalkan
+            </Button>
+          </div>
+        )}
+
+        {state.state === "ended" && pair && (
+          <div className="flex h-full flex-col items-center justify-center px-6 text-center animate-fade-up">
+            <span className="grid h-20 w-20 place-items-center rounded-full bg-green-50 text-green-600">
+              <Icon.Check size={36} />
+            </span>
+            <h1 className="mt-4 text-[24px] font-black tracking-tight">Chat selesai</h1>
+            <p className="mt-1.5 max-w-[280px] text-sm leading-relaxed text-neutral-600">
+              {{
+                user_ended: "Kamu mengakhiri chat ini.",
+                partner_left: "Lawan bicaramu mengakhiri chat.",
+                inactive: "Chat ditutup karena tidak aktif 24 jam.",
+                befriended: "Kalian sekarang berteman.",
+                reported: "Laporanmu sudah kami terima.",
+                blocked: "Kamu memblokir partner ini.",
+              }[pair.end_reason] || "Chat ini sudah berakhir."}
+            </p>
+
+            <div className="mt-5 grid w-full max-w-xs grid-cols-2 gap-2">
+              <div className="rounded-2xl border border-neutral-200 bg-white p-3">
+                <p className="text-lg font-black">{fmtDur(pair.stats?.duration_seconds || 0)}</p>
+                <p className="text-[11px] text-neutral-500">durasi</p>
+              </div>
+              <div className="rounded-2xl border border-neutral-200 bg-white p-3">
+                <p className="text-lg font-black">{pair.stats?.messages || 0}</p>
+                <p className="text-[11px] text-neutral-500">pesan</p>
+              </div>
+            </div>
+
+            {error && (
+              <Banner tone="danger" icon={<Icon.X size={16} />} className="mt-4 w-full max-w-xs text-left">
+                {error}
+              </Banner>
             )}
-            {messages.map((m) => (
-              <div key={m.id} className={`flex ${m.mine ? "justify-end" : "justify-start"}`}>
-                <div className={`max-w-[80%] rounded-2xl px-4 py-2 text-sm ${m.mine ? "bg-brand text-white" : "bg-neutral-100 text-ink"}`}>
-                  <p className="break-words">{m.body}</p>
-                  <p className={`mt-1 text-[10px] ${m.mine ? "text-white/70" : "text-neutral-500"}`}>{timeLabel(m.created_at)}</p>
-                </div>
-              </div>
-            ))}
-            {typing && <p className="text-xs italic text-neutral-400">{pair.partner.label} sedang mengetik…</p>}
-            <div ref={bottomRef} />
-          </div>
 
-          <form onSubmit={send} className="flex gap-2 border-t border-neutral-100 p-3">
-            <input
-              value={text}
-              onChange={(e) => { setText(e.target.value); onType(); }}
-              maxLength={1000}
-              placeholder="Tulis pesan…"
-              className="flex-1 rounded-full border border-neutral-300 px-4 py-3 text-sm outline-none focus:border-brand"
-            />
-            <button type="submit" disabled={!text.trim()} className="rounded-full bg-brand px-5 py-3 text-sm font-semibold text-white disabled:opacity-50">
-              Kirim
-            </button>
-          </form>
-        </>
-      ) : (
-        <div className="flex h-full flex-col items-center justify-center px-6 text-center">
-          {state.state === "idle" && (
-            <>
-              <div className="grid h-32 w-32 place-items-center rounded-full bg-brand/10 text-6xl">👋</div>
-              <h1 className="mt-6 text-2xl font-black">Siapa yang akan kamu temui hari ini?</h1>
-              <p className="mt-2 text-neutral-600">Kamu dipasangkan acak dengan orang yang sedang online. Mereka hanya melihat gender dan umurmu.</p>
-              <button onClick={startSearch} disabled={busy} className="mt-8 w-full rounded-2xl bg-brand py-4 font-semibold text-white">
-                Mulai chat
-              </button>
-              <button onClick={openFilter} disabled={busy} className="mt-3 w-full rounded-2xl border border-neutral-300 py-4 font-semibold">
-                ⚙ Filter pasangan
-              </button>
-            </>
-          )}
-
-          {state.state === "searching" && (
-            <>
-              <div className="flex items-center gap-2">
-                <span className="dot h-3 w-3 rounded-full bg-brand" />
-                <span className="dot h-3 w-3 rounded-full bg-brand" />
-                <span className="dot h-3 w-3 rounded-full bg-brand" />
-              </div>
-              <h1 className="mt-6 text-2xl font-black">Mencari teman ngobrol…</h1>
-              <p className="mt-2 text-neutral-600">Tunggu sebentar, kami sedang mencari pasangan untukmu.</p>
-              <button onClick={cancelSearch} disabled={busy} className="mt-8 w-full rounded-2xl border border-neutral-300 py-4 font-semibold">
-                Batalkan
-              </button>
-            </>
-          )}
-
-          {state.state === "ended" && pair && (
-            <>
-              <span className="grid h-20 w-20 place-items-center rounded-full bg-green-100 text-3xl">✓</span>
-              <h1 className="mt-4 text-2xl font-black">Chat selesai</h1>
-              <p className="mt-2 text-neutral-600">
-                {{
-                  user_ended: "Kamu mengakhiri chat ini.",
-                  partner_left: "Lawan bicaramu mengakhiri chat.",
-                  inactive: "Chat ditutup karena tidak aktif 24 jam.",
-                  befriended: "Kalian sekarang berteman.",
-                  reported: "Laporanmu sudah kami terima.",
-                  blocked: "Kamu memblokir partner ini.",
-                }[pair.end_reason] || "Chat ini sudah berakhir."}
-              </p>
-              <div className="mt-4 flex gap-6 text-sm text-neutral-600">
-                <div>
-                  <b className="block text-lg text-ink">{fmtDur(pair.stats?.duration_seconds || 0)}</b>durasi
-                </div>
-                <div>
-                  <b className="block text-lg text-ink">{pair.stats?.messages || 0}</b>pesan
-                </div>
-              </div>
-              {error && <p className="mt-4 text-sm text-red-600">{error}</p>}
-              <div className="mt-8 flex w-full gap-2">
-                <button onClick={startSearch} disabled={busy} className="flex-1 rounded-2xl bg-brand py-4 font-semibold text-white">
-                  Cari lagi
-                </button>
-                <button onClick={() => doAction("/anon/dismiss")} disabled={busy} className="flex-1 rounded-2xl border border-neutral-300 py-4 font-semibold">
-                  Selesai
-                </button>
-              </div>
-              <button onClick={() => setMenu("report")} disabled={busy} className="mt-3 text-sm text-neutral-500">
-                ⚑ Lapor
-              </button>
-              <button onClick={() => doAction(`/pairs/${pair.pair_id}/block`)} disabled={busy} className="text-sm text-red-600">
-                ⛔ Blokir
-              </button>
-            </>
-          )}
-        </div>
-      )}
-
-      {/* Filter sheet */}
-      {menu === "filter" && filter && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40" onClick={() => setMenu(null)}>
-          <div className="w-full max-w-md rounded-t-3xl bg-white p-6" onClick={(e) => e.stopPropagation()}>
-            <h2 className="text-lg font-bold">Filter pasangan</h2>
-            <p className="mt-1 text-xs text-neutral-500">Cari yang</p>
-            <div className="mt-2 grid grid-cols-3 gap-2">
-              {[["any", "Semua"], ["F", "Perempuan"], ["M", "Laki-laki"]].map(([v, l]) => (
-                <button
-                  key={v}
-                  onClick={() => setFilter({ ...filter, gender_filter: v })}
-                  className={`rounded-xl border py-2 text-sm ${filter.gender_filter === v ? "border-brand bg-brand text-white" : "border-neutral-300"}`}
-                >
-                  {l}
-                </button>
-              ))}
+            <div className="mt-6 flex w-full max-w-xs gap-2">
+              <Button size="lg" onClick={startSearch} disabled={busy} className="flex-1">
+                <Icon.Spark size={17} /> Cari lagi
+              </Button>
+              <Button size="lg" variant="secondary" onClick={() => doAction("/anon/dismiss")} disabled={busy}>
+                Selesai
+              </Button>
             </div>
-            <p className="mt-4 text-sm font-semibold">Umur {filter.min_age} sampai {filter.max_age} tahun</p>
-            <div className="mt-3 space-y-3">
-              <label className="block text-xs text-neutral-500">
-                Umur paling muda
-                <input
-                  type="range" min={18} max={99} value={filter.min_age}
-                  onChange={(e) => setFilter({ ...filter, min_age: Number(e.target.value), max_age: Math.max(Number(e.target.value), filter.max_age) })}
-                  className="mt-1 w-full"
-                />
-              </label>
-              <label className="block text-xs text-neutral-500">
-                Umur paling tua
-                <input
-                  type="range" min={18} max={99} value={filter.max_age}
-                  onChange={(e) => setFilter({ ...filter, max_age: Math.max(filter.min_age, Number(e.target.value)) })}
-                  className="mt-1 w-full"
-                />
-              </label>
-            </div>
-            <div className="mt-6 flex gap-2">
-              <button onClick={() => setMenu(null)} className="flex-1 rounded-2xl border border-neutral-300 py-3 font-semibold">Batal</button>
-              <button onClick={saveFilter} className="flex-1 rounded-2xl bg-brand py-3 font-semibold text-white">Simpan</button>
-            </div>
-          </div>
-        </div>
-      )}
 
-      {/* Report sheet */}
-      {menu === "report" && pair && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40" onClick={() => setMenu(null)}>
-          <div className="w-full max-w-md rounded-t-3xl bg-white p-6" onClick={(e) => e.stopPropagation()}>
-            <h2 className="text-lg font-bold">Lapor partner</h2>
-            <p className="mt-1 text-xs text-neutral-500">Tim moderasi hanya membaca bagian chat yang kamu laporkan.</p>
-            <textarea
-              value={reportReason}
-              onChange={(e) => setReportReason(e.target.value)}
-              rows={3}
-              placeholder="Alasan (opsional)…"
-              className="mt-3 w-full rounded-xl border border-neutral-300 px-4 py-3 text-sm outline-none focus:border-brand"
-            />
             <div className="mt-4 flex gap-2">
-              <button onClick={() => setMenu(null)} className="flex-1 rounded-2xl border border-neutral-300 py-3 font-semibold">Batal</button>
-              <button
-                onClick={async () => { await doAction(`/pairs/${pair.pair_id}/report`, "POST", { reason: reportReason }); setMenu(null); setReportReason(""); }}
-                className="flex-1 rounded-2xl bg-red-600 py-3 font-semibold text-white"
-              >
-                Laporkan
-              </button>
+              <Button size="sm" variant="ghost" onClick={() => setMenu("report")} disabled={busy}>
+                <Icon.Flag size={15} /> Lapor
+              </Button>
+              <Button size="sm" variant="ghost" className="text-red-500 hover:bg-red-50 hover:text-red-600" onClick={() => doAction(`/pairs/${pair.pair_id}/block`)} disabled={busy}>
+                <Icon.Ban size={15} /> Blokir
+              </Button>
             </div>
           </div>
-        </div>
+        )}
+      </div>
+
+      {menu === "filter" && filter && (
+        <Sheet title="Filter pasangan" subtitle="Cari yang" onClose={() => setMenu(null)}>
+          <div className="grid grid-cols-3 gap-2">
+            {[["any", "Semua"], ["F", "Perempuan"], ["M", "Laki-laki"]].map(([v, l]) => (
+              <button
+                key={v}
+                onClick={() => setFilter({ ...filter, gender_filter: v })}
+                className={`rounded-2xl border py-2.5 text-sm font-semibold transition ${
+                  filter.gender_filter === v
+                    ? "border-brand bg-brand text-white shadow-float"
+                    : "border-neutral-200 bg-white text-neutral-600 hover:border-neutral-300"
+                }`}
+              >
+                {l}
+              </button>
+            ))}
+          </div>
+
+          <div className="mt-5 flex items-center justify-between">
+            <p className="text-sm font-bold">Umur</p>
+            <p className="rounded-full bg-brand-50 px-3 py-1 text-xs font-bold text-brand">
+              {filter.min_age} – {filter.max_age} tahun
+            </p>
+          </div>
+          <div className="mt-4 space-y-4">
+            <label className="block">
+              <span className="mb-2 flex justify-between text-xs text-neutral-500">
+                <span>Paling muda</span>
+                <span className="font-bold text-ink">{filter.min_age}</span>
+              </span>
+              <input
+                type="range"
+                min={18}
+                max={99}
+                value={filter.min_age}
+                onChange={(e) => setFilter({ ...filter, min_age: Number(e.target.value), max_age: Math.max(Number(e.target.value), filter.max_age) })}
+                className="w-full"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-2 flex justify-between text-xs text-neutral-500">
+                <span>Paling tua</span>
+                <span className="font-bold text-ink">{filter.max_age}</span>
+              </span>
+              <input
+                type="range"
+                min={18}
+                max={99}
+                value={filter.max_age}
+                onChange={(e) => setFilter({ ...filter, max_age: Math.max(filter.min_age, Number(e.target.value)) })}
+                className="w-full"
+              />
+            </label>
+          </div>
+
+          <div className="mt-6 flex gap-2">
+            <Button variant="secondary" size="lg" onClick={() => setMenu(null)} className="flex-1">
+              Batal
+            </Button>
+            <Button size="lg" onClick={saveFilter} className="flex-1">
+              Simpan
+            </Button>
+          </div>
+        </Sheet>
+      )}
+
+      {menu === "report" && pair && (
+        <Sheet
+          title="Lapor partner"
+          subtitle="Tim moderasi hanya membaca bagian chat yang kamu laporkan."
+          onClose={() => setMenu(null)}
+        >
+          <textarea
+            value={reportReason}
+            onChange={(e) => setReportReason(e.target.value)}
+            rows={3}
+            placeholder="Alasan (opsional)…"
+            className={inputCls}
+          />
+          <div className="mt-4 flex gap-2">
+            <Button variant="secondary" size="lg" onClick={() => setMenu(null)} className="flex-1">
+              Batal
+            </Button>
+            <Button
+              size="lg"
+              className="flex-1 bg-red-600 shadow-none hover:bg-red-700"
+              onClick={async () => {
+                await doAction(`/pairs/${pair.pair_id}/report`, "POST", { reason: reportReason });
+                setMenu(null);
+                setReportReason("");
+              }}
+            >
+              Laporkan
+            </Button>
+          </div>
+        </Sheet>
       )}
     </div>
   );

@@ -2,11 +2,34 @@ import { useEffect } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../lib/auth.jsx";
 import { connectSocket, disconnectSocket } from "../lib/socket.js";
+import { Icon } from "./Icons.jsx";
+import { Avatar } from "./ui.jsx";
 
-const linkCls = ({ isActive }) =>
-  `flex-1 py-2 rounded-xl text-sm font-medium transition ${
-    isActive ? "bg-brand text-white" : "text-neutral-600 hover:bg-neutral-100"
-  }`;
+function NavItem({ to, icon, label }) {
+  return (
+    <NavLink
+      to={to}
+      className={({ isActive }) =>
+        `group relative flex flex-1 flex-col items-center gap-0.5 rounded-2xl py-2 text-[11px] font-semibold transition ${
+          isActive ? "text-brand" : "text-neutral-400 hover:text-neutral-600"
+        }`
+      }
+    >
+      {({ isActive }) => (
+        <>
+          <span
+            className={`grid h-9 w-14 place-items-center rounded-xl transition ${
+              isActive ? "bg-brand-50" : "group-hover:bg-neutral-100"
+            }`}
+          >
+            {icon}
+          </span>
+          {label}
+        </>
+      )}
+    </NavLink>
+  );
+}
 
 export default function Layout() {
   const { user, logout } = useAuth();
@@ -26,41 +49,47 @@ export default function Layout() {
   }
 
   return (
-    <div className="mx-auto flex h-[100dvh] w-full max-w-md flex-col bg-white shadow-xl sm:h-[92vh] sm:my-[4vh] sm:rounded-3xl">
-      {!isChat && (
-        <header className="flex items-center justify-between border-b border-neutral-100 px-4 py-3">
-          <div className="flex items-center gap-2">
-            <span className="grid h-9 w-9 place-items-center rounded-full bg-brand text-sm font-bold text-white">
-              {(user?.email || user?.username || "A")[0].toUpperCase()}
-            </span>
-            <div className="min-w-0">
-              <p className="truncate text-sm font-semibold">{user?.username ? `@${user.username}` : user?.email}</p>
-              <p className="text-xs text-neutral-500">{user?.age ? `${user.age} tahun` : ""}</p>
+    <div className="app-backdrop flex min-h-full justify-center">
+      <div className="mx-auto flex h-[100dvh] w-full max-w-md flex-col overflow-hidden bg-white shadow-soft sm:my-[3vh] sm:h-[94vh] sm:rounded-[32px]">
+        {!isChat && (
+          <header className="flex items-center justify-between border-b border-neutral-100 px-4 py-3">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <Avatar
+                label={(user?.gender_label || user?.email || "A")[0].toUpperCase()}
+                size={38}
+              />
+              <div className="min-w-0">
+                <p className="truncate text-sm font-bold leading-tight">
+                  {user?.username ? `@${user.username}` : user?.email}
+                </p>
+                <p className="text-xs text-neutral-500">
+                  {user?.gender_label && user?.age ? `${user.gender_label}, ${user.age}` : "Belum lengkap"}
+                </p>
+              </div>
             </div>
-          </div>
-          <button onClick={doLogout} className="text-xs text-neutral-500 hover:text-red-600">
-            Keluar
-          </button>
-        </header>
-      )}
+            <button
+              onClick={doLogout}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold text-neutral-500 transition hover:bg-red-50 hover:text-red-600"
+            >
+              <Icon.Logout size={15} />
+              Keluar
+            </button>
+          </header>
+        )}
 
-      <main className={`chat-scroll flex-1 min-h-0 ${isChat ? "overflow-hidden" : "overflow-y-auto"}`}>
-        <Outlet />
-      </main>
+        <main className={`chat-scroll flex-1 min-h-0 ${isChat ? "overflow-hidden" : "overflow-y-auto"}`}>
+          <Outlet />
+        </main>
 
-      {!isChat && (
-        <nav className="flex gap-1 border-t border-neutral-100 p-2">
-          <NavLink to="/match" className={linkCls}>
-            Anon Chat
-          </NavLink>
-          <NavLink to="/teman" className={linkCls}>
-            Teman
-          </NavLink>
-          <NavLink to="/profil" className={linkCls}>
-            Profil
-          </NavLink>
-        </nav>
-      )}
+        {!isChat && (
+          <nav className="safe-bottom flex gap-1 border-t border-neutral-100 bg-white px-2 pt-1.5">
+            <NavItem to="/match" label="Anon Chat" icon={<Icon.Spark size={20} />} />
+            <NavItem to="/obrolan" label="Obrolan" icon={<Icon.Chat size={20} />} />
+            <NavItem to="/teman" label="Teman" icon={<Icon.Users size={20} />} />
+            <NavItem to="/profil" label="Profil" icon={<Icon.User size={20} />} />
+          </nav>
+        )}
+      </div>
     </div>
   );
 }

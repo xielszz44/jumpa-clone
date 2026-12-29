@@ -2,11 +2,40 @@ import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../lib/api.js";
 import { useAuth } from "../lib/auth.jsx";
+import { Icon } from "../components/Icons.jsx";
+import { Banner, Button } from "../components/ui.jsx";
 
 const MONTHS = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
 
 function daysInMonth(year, month) {
   return new Date(year, month, 0).getDate();
+}
+
+const selectCls =
+  "w-full appearance-none rounded-2xl border border-neutral-200 bg-white px-3 py-3 text-sm font-medium text-ink outline-none transition focus:border-brand-400 focus:ring-4 focus:ring-brand-100";
+
+function GenderCard({ value, label, desc, selected, onSelect }) {
+  return (
+    <button
+      type="button"
+      onClick={onSelect}
+      className={`flex flex-col items-start gap-1 rounded-2xl border p-4 text-left transition ${
+        selected
+          ? "border-brand bg-brand-50 ring-4 ring-brand-100"
+          : "border-neutral-200 bg-white hover:border-neutral-300"
+      }`}
+    >
+      <span
+        className={`grid h-10 w-10 place-items-center rounded-xl ${
+          selected ? "bg-brand text-white" : "bg-neutral-100 text-neutral-500"
+        }`}
+      >
+        <Icon.User size={20} />
+      </span>
+      <span className="mt-1 text-sm font-bold">{label}</span>
+      <span className="text-xs text-neutral-500">{desc}</span>
+    </button>
+  );
 }
 
 export default function Onboarding() {
@@ -42,92 +71,82 @@ export default function Onboarding() {
   }
 
   return (
-    <div className="mx-auto flex min-h-full max-w-md flex-col justify-center px-6 py-10">
-      <p className="text-sm font-semibold uppercase tracking-widest text-brand">Satu langkah lagi</p>
-      <h1 className="mt-3 text-3xl font-black">Kapan kamu lahir?</h1>
-      <p className="mt-2 text-sm text-neutral-600">
-        Umurmu tampil di Anon Chat, tanggal lahirnya tidak. Partner hanya melihat gender dan umurmu.
-      </p>
-
-      <form onSubmit={submit} className="mt-8 space-y-6">
-        <div>
-          <label className="mb-2 block text-sm font-medium">Tanggal lahir</label>
-          <div className="grid grid-cols-3 gap-2">
-            <select
-              value={day}
-              onChange={(e) => setDay(Number(e.target.value))}
-              className="rounded-xl border border-neutral-300 px-3 py-3 text-sm outline-none focus:border-brand"
-              aria-label="Tanggal"
-            >
-              {days.map((d) => (
-                <option key={d} value={d}>
-                  {d}
-                </option>
-              ))}
-            </select>
-            <select
-              value={month}
-              onChange={(e) => setMonth(Number(e.target.value))}
-              className="rounded-xl border border-neutral-300 px-3 py-3 text-sm outline-none focus:border-brand"
-              aria-label="Bulan"
-            >
-              {MONTHS.map((m, i) => (
-                <option key={m} value={i + 1}>
-                  {m}
-                </option>
-              ))}
-            </select>
-            <select
-              value={year}
-              onChange={(e) => setYear(Number(e.target.value))}
-              className="rounded-xl border border-neutral-300 px-3 py-3 text-sm outline-none focus:border-brand"
-              aria-label="Tahun"
-            >
-              {years.map((y) => (
-                <option key={y} value={y}>
-                  {y}
-                </option>
-              ))}
-            </select>
+    <div className="app-backdrop min-h-full">
+      <div className="mx-auto flex min-h-full max-w-md flex-col px-6 py-10">
+        <div className="animate-fade-up">
+          <div className="flex items-center gap-2">
+            <span className="h-1.5 w-8 rounded-full bg-brand" />
+            <span className="h-1.5 w-8 rounded-full bg-brand/40" />
+            <span className="h-1.5 w-8 rounded-full bg-neutral-200" />
           </div>
-          <p className="mt-2 text-xs text-neutral-500">
-            Terpilih: {day} {MONTHS[month - 1]} {year}
+          <h1 className="mt-5 text-[28px] font-black tracking-tight">Kapan kamu lahir?</h1>
+          <p className="mt-1.5 text-sm leading-relaxed text-neutral-600">
+            Umurmu tampil di Anon Chat, tanggal lahirnya tidak. Partner hanya melihat gender dan umurmu.
           </p>
         </div>
 
-        <div>
-          <label className="mb-2 block text-sm font-medium">Jenis kelamin</label>
-          <div className="grid grid-cols-2 gap-2">
-            {[
-              ["F", "Perempuan"],
-              ["M", "Laki-laki"],
-            ].map(([value, label]) => (
-              <button
-                type="button"
-                key={value}
-                onClick={() => setGender(value)}
-                className={`rounded-xl border py-3 text-sm font-semibold transition ${
-                  gender === value
-                    ? "border-brand bg-brand text-white"
-                    : "border-neutral-300 text-neutral-700 hover:bg-neutral-50"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
+        <form onSubmit={submit} className="mt-8 flex flex-1 flex-col gap-7">
+          <div className="animate-fade-up">
+            <label className="mb-2 block text-[13px] font-semibold text-neutral-700">Tanggal lahir</label>
+            <div className="grid grid-cols-3 gap-2">
+              <select value={day} onChange={(e) => setDay(Number(e.target.value))} className={selectCls} aria-label="Tanggal">
+                {days.map((d) => (
+                  <option key={d} value={d}>{d}</option>
+                ))}
+              </select>
+              <select value={month} onChange={(e) => setMonth(Number(e.target.value))} className={selectCls} aria-label="Bulan">
+                {MONTHS.map((m, i) => (
+                  <option key={m} value={i + 1}>{m}</option>
+                ))}
+              </select>
+              <select value={year} onChange={(e) => setYear(Number(e.target.value))} className={selectCls} aria-label="Tahun">
+                {years.map((y) => (
+                  <option key={y} value={y}>{y}</option>
+                ))}
+              </select>
+            </div>
+            <p className="mt-2 text-xs text-neutral-500">
+              Terpilih: <span className="font-semibold text-ink">{day} {MONTHS[month - 1]} {year}</span>
+            </p>
           </div>
-        </div>
 
-        <p className="rounded-xl bg-neutral-50 px-4 py-3 text-xs text-neutral-600">
-          Isi sesuai tanggal lahir aslimu. Sesudah tersimpan, gratis diubah 1 kali.
-        </p>
+          <div className="animate-fade-up">
+            <label className="mb-2 block text-[13px] font-semibold text-neutral-700">Jenis kelamin</label>
+            <div className="grid grid-cols-2 gap-2.5">
+              <GenderCard
+                value="F"
+                label="Perempuan"
+                desc="Tampil sebagai Perempuan"
+                selected={gender === "F"}
+                onSelect={() => setGender("F")}
+              />
+              <GenderCard
+                value="M"
+                label="Laki-laki"
+                desc="Tampil sebagai Laki-laki"
+                selected={gender === "M"}
+                onSelect={() => setGender("M")}
+              />
+            </div>
+          </div>
 
-        {error && <p className="rounded-xl bg-red-50 px-4 py-2 text-sm text-red-600">{error}</p>}
+          <Banner tone="neutral" icon={<Icon.Info size={17} />}>
+            Isi sesuai tanggal lahir aslimu. Sesudah tersimpan, gratis diubah 1 kali.
+          </Banner>
 
-        <button disabled={busy} className="w-full rounded-2xl bg-brand py-4 font-semibold text-white disabled:opacity-60">
-          {busy ? "Menyimpan…" : "Lanjut"}
-        </button>
-      </form>
+          {error && (
+            <Banner tone="danger" icon={<Icon.X size={17} />}>
+              {error}
+            </Banner>
+          )}
+
+          <div className="mt-auto pt-2">
+            <Button size="lg" disabled={busy} className="w-full">
+              {busy ? "Menyimpan…" : "Lanjut"}
+            </Button>
+          </div>
+        </form>
+      </div>
     </div>
   );
 }
