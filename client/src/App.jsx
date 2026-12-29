@@ -1,0 +1,63 @@
+import { Navigate, Route, Routes } from "react-router-dom";
+import { useAuth } from "./lib/auth.jsx";
+import Layout from "./components/Layout.jsx";
+import Landing from "./pages/Landing.jsx";
+import Auth from "./pages/Auth.jsx";
+import GoogleCallback from "./pages/GoogleCallback.jsx";
+import Onboarding from "./pages/Onboarding.jsx";
+import Match from "./pages/Match.jsx";
+import Matches from "./pages/Matches.jsx";
+import Chat from "./pages/Chat.jsx";
+import Friends from "./pages/Friends.jsx";
+import FriendChat from "./pages/FriendChat.jsx";
+import Profile from "./pages/Profile.jsx";
+import Settings from "./pages/Settings.jsx";
+
+function Protected({ children }) {
+  const { user, loading } = useAuth();
+  if (loading) return <div className="p-8 text-center text-neutral-500">Memuat…</div>;
+  if (!user) return <Navigate to="/masuk" replace />;
+  return children;
+}
+
+function Onboarded({ children }) {
+  const { needsOnboarding } = useAuth();
+  if (needsOnboarding) return <Navigate to="/mulai" replace />;
+  return children;
+}
+
+export default function App() {
+  return (
+    <Routes>
+      <Route path="/" element={<Landing />} />
+      <Route path="/masuk" element={<Auth />} />
+      <Route path="/login-google" element={<GoogleCallback />} />
+      <Route
+        path="/mulai"
+        element={
+          <Protected>
+            <Onboarding />
+          </Protected>
+        }
+      />
+      <Route
+        element={
+          <Protected>
+            <Onboarded>
+              <Layout />
+            </Onboarded>
+          </Protected>
+        }
+      >
+        <Route path="/match" element={<Match />} />
+        <Route path="/obrolan" element={<Matches />} />
+        <Route path="/chat/:id" element={<Chat />} />
+        <Route path="/teman" element={<Friends />} />
+        <Route path="/teman/:id" element={<FriendChat />} />
+        <Route path="/profil" element={<Profile />} />
+        <Route path="/pengaturan" element={<Settings />} />
+      </Route>
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
+  );
+}

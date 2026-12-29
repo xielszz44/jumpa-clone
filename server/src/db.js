@@ -1,0 +1,101 @@
+import { DatabaseSync } from "node:sqlite";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const db = new DatabaseSync(path.join(__dirname, "..", "data.db"));
+db.exec("PRAGMA journal_mode = WAL");
+db.exec("PRAGMA foreign_keys = ON");
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  google_id TEXT UNIQUE,
+  email TEXT,
+  username TEXT UNIQUE,
+  password_hash TEXT,
+  birth_date TEXT,
+  gender TEXT,
+  bio TEXT DEFAULT '',
+  gender_filter TEXT DEFAULT 'any',
+  min_age INTEGER DEFAULT 18,
+  max_age INTEGER DEFAULT 99,
+  birth_date_changed INTEGER DEFAULT 0,
+  username_changed_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pairs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_a INTEGER NOT NULL,
+  user_b INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active',
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER,
+  end_reason TEXT,
+  last_activity INTEGER NOT NULL,
+  dismissed_a INTEGER DEFAULT 0,
+  dismissed_b INTEGER DEFAULT 0,
+  FOREIGN KEY(user_a) REFERENCES users(id),
+  FOREIGN KEY(user_b) REFERENCES users(id)
+);
+CREATE INDEX IF NOT EXISTS idx_pairs_users ON pairs(user_a, user_b, status);
+
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  pair_id INTEGER NOT NULL,
+  sender_id INTEGER NOT NULL,
+  body TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  FOREIGN KEY(pair_id) REFERENCES pairs(id),
+  FOREIGN KEY(sender_id) REFERENCES users(id)
+);
+CREATE INDEX IF NOT EXISTS idx_messages_pair ON messages(pair_id, id);
+
+CREATE TABLE IF NOT EXISTS friend_requests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  pair_id INTEGER NOT NULL UNIQUE,
+  from_id INTEGER NOT NULL,
+  to_id INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at INTEGER NOT NULL,
+  FOREIGN KEY(pair_id) REFERENCES pairs(id)
+);
+
+CREATE TABLE IF NOT EXISTS friends (
+  user_id INTEGER NOT NULL,
+  friend_id INTEGER NOT NULL,
+  origin TEXT DEFAULT 'anon',
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, friend_id)
+);
+
+CREATE TABLE IF NOT EXISTS friend_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_a INTEGER NOT NULL,
+  user_b INTEGER NOT NULL,
+  sender_id INTEGER NOT NULL,
+  body TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  read_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_friend_messages ON friend_messages(user_a, user_b, id);
+
+CREATE TABLE IF NOT EXISTS blocks (
+  blocker_id INTEGER NOT NULL,
+  blocked_id INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (blocker_id, blocked_id)
+);
+
+CREATE TABLE IF NOT EXISTS reports (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  reporter_id INTEGER NOT NULL,
+  reported_id INTEGER NOT NULL,
+  pair_id INTEGER,
+  reason TEXT,
+  created_at INTEGER NOT NULL
+);
+`);
+
+export default db;

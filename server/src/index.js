@@ -1,0 +1,855 @@
+import express from "express";
+import cors from "cors";
+import http from "node:http";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { Server } from "socket.io";
+import jwt from "jsonwebtoken";
+import db from "./db.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+const PORT = Number(process.env.PORT || 4000);
+const JWT_SECRET = process.env.JWT_SECRET || "dev-secret-change-me";
+const PUBLIC_URL = process.env.PUBLIC_URL || `http://localhost:${PORT}`;
+const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || "";
+const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET || "";
+const ALLOW_DEMO_LOGIN = process.env.ALLOW_DEMO_LOGIN !== "false";
+const MAX_MESSAGE_LEN = 1000;
+const MIN_END_AFTER_MS = 5000;          // tombol Akhiri aktif setelah 5 detik
+const FRIEND_REQUEST_MIN_MS = 60_000;   // ajakan teman baru bisa setelah 1 menit
+const INACTIVE_END_MS = 24 * 60 * 60 * 1000;
+const LINK_LOCK_MESSAGES = 3;           // link terbuka setelah masing-masing 3 pesan
+const FRIEND_REQUEST_DAILY_LIMIT = 10;
+const TYPING_MS = 3000;
+
+const app = express();
+app.use(cors());
+app.use(express.json({ limit: "100kb" }));
+
+/* ---------- helpers ---------- */
+const BAD_WORDS = ["anjing", "bangsat", "goblok", "kontol", "memek", "tai", "babi", "fuck", "shit"];
+const LINK_RE = /(https?:\/\/|www\.|t\.me\/|wa\.me\/|@[a-z0-9_.]{3,}|08[0-9]{7,}|\+62[0-9]{7,}|[a-z0-9-]+\.(com|id|net|org|xyz|me)\b)/i;
+
+function clean(text = "") {
+  return String(text).slice(0, MAX_MESSAGE_LEN).trim();
+}
+function hasBadWord(text) {
+  return BAD_WORDS.some((w) => new RegExp(w, "i").test(text));
+}
+function isLink(text) {
+  return LINK_RE.test(text);
+}
+
+const GENDER_LABEL = { F: "Perempuan", M: "Laki-laki" };
+const VALID_GENDERS = ["F", "M"];
+
+function calcAge(birthDate) {
+  if (!birthDate) return null;
+  const [y, m, d] = birthDate.split("-").map(Number);
+  if (!y || !m || !d) return null;
+  const now = new Date();
+  let age = now.getFullYear() - y;
+  const nowM = now.getMonth() + 1;
+  if (nowM < m || (nowM === m && now.getDate() < d)) age--;
+  return age;
+}
+
+function isValidDate(s) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(s))) return false;
+  const d = new Date(`${s}T00:00:00Z`);
+  if (isNaN(d.getTime())) return false;
+  return d.toISOString().slice(0, 10) === s;
+}
+
+function anonLabel(u) {
+  const g = GENDER_LABEL[u.gender] || "Anonim";
+  const age = calcAge(u.birth_date);
+  return age ? `${g}, ${age}` : g;
+}
+
+function publicMe(u) {
+  return {
+    id: u.id,
+    email: u.email,
+    username: u.username,
+    gender: u.gender,
+    gender_label: GENDER_LABEL[u.gender] || null,
+    birth_date: u.birth_date,
+    age: calcAge(u.birth_date),
+    bio: u.bio || "",
+    preferences: { gender_filter: u.gender_filter || "any", min_age: u.min_age, max_age: u.max_age },
+    onboarding: {
+      required: !u.birth_date || !u.gender,
+      missing: [!u.birth_date && "birth_date", !u.gender && "gender"].filter(Boolean),
+    },
+  };
+}
+
+function publicPartner(u) {
+  return { gender: u.gender, gender_label: GENDER_LABEL[u.gender] || "Anonim", age: calcAge(u.birth_date), label: anonLabel(u) };
+}
+
+function sign(user) {
+  return jwt.sign({ id: user.id }, JWT_SECRET, { expiresIn: "30d" });
+}
+
+function auth(req, res, next) {
+  const h = req.headers.authorization || "";
+  const token = h.startsWith("Bearer ") ? h.slice(7) : null;
+  if (!token) return res.status(401).json({ error: "no token" });
+  try {
+    req.user = jwt.verify(token, JWT_SECRET);
+    next();
+  } catch {
+    return res.status(401).json({ error: "invalid token" });
+  }
+}
+
+function userById(id) {
+  return db.prepare("SELECT * FROM users WHERE id = ?").get(id);
+}
+
+function isBlocked(a, b) {
+  return !!db
+    .prepare("SELECT 1 FROM blocks WHERE (blocker_id = ? AND blocked_id = ?) OR (blocker_id = ? AND blocked_id = ?)")
+    .get(a, b, b, a);
+}
+
+function isFriend(a, b) {
+  return !!db.prepare("SELECT 1 FROM friends WHERE user_id = ? AND friend_id = ?").get(a, b);
+}
+
+function pairById(id) {
+  return db.prepare("SELECT * FROM pairs WHERE id = ?").get(id);
+}
+
+function pairParticipants(p) {
+  return [p.user_a, p.user_b];
+}
+
+function otherOf(p, me) {
+  return p.user_a === me ? p.user_b : p.user_a;
+}
+
+function addFriend(a, b, origin = "anon") {
+  const now = Date.now();
+  db.prepare("INSERT OR IGNORE INTO friends (user_id, friend_id, origin, created_at) VALUES (?, ?, ?, ?)").run(a, b, origin, now);
+  db.prepare("INSERT OR IGNORE INTO friends (user_id, friend_id, origin, created_at) VALUES (?, ?, ?, ?)").run(b, a, origin, now);
+}
+
+function friendRequestForPair(pairId) {
+  return db.prepare("SELECT * FROM friend_requests WHERE pair_id = ?").get(pairId);
+}
+
+function preferencesOf(u) {
+  return {
+    gender_filter: u.gender_filter || "any",
+    min_age: u.min_age || 18,
+    max_age: u.max_age || 99,
+  };
+}
+
+function partnerMatchesPreferences(me, other) {
+  const pref = preferencesOf(me);
+  if (pref.gender_filter !== "any" && pref.gender_filter !== other.gender) return false;
+  const age = calcAge(other.birth_date);
+  if (age == null) return false;
+  return age >= pref.min_age && age <= pref.max_age;
+}
+
+function compatible(a, b) {
+  return partnerMatchesPreferences(a, b) && partnerMatchesPreferences(b, a);
+}
+
+/* ---------- anonymous state ---------- */
+function pairView(p, me) {
+  if (!p) return null;
+  const other = userById(otherOf(p, me));
+  const req = friendRequestForPair(p.id);
+  let friendRequest = "none";
+  if (req) {
+    if (req.status === "pending") friendRequest = req.from_id === me ? "sent" : "received";
+    else if (req.status === "accepted") friendRequest = "friends";
+    else friendRequest = "declined";
+  }
+  const msgCount = db.prepare("SELECT COUNT(*) AS c FROM messages WHERE pair_id = ?").get(p.id).c;
+  const endedAt = p.ended_at || null;
+  const duration = Math.max(0, Math.round(((endedAt || Date.now()) - p.started_at) / 1000));
+  return {
+    pair_id: p.id,
+    partner: publicPartner(other),
+    started_at: p.started_at,
+    end_allowed_at: p.started_at + MIN_END_AFTER_MS,
+    friend_request: friendRequest,
+    friend_request_id: req ? req.id : null,
+    friend: isFriend(me, otherOf(p, me)) ? { id: otherOf(p, me) } : null,
+    ended_at: endedAt,
+    end_reason: p.end_reason,
+    stats: { messages: msgCount, duration_seconds: duration },
+    friend_request_available_at: p.started_at + FRIEND_REQUEST_MIN_MS,
+  };
+}
+
+function messageView(m, me) {
+  return { id: m.id, mine: m.sender_id === me, body: m.body, created_at: m.created_at };
+}
+
+function anonStateFor(me) {
+  // tutup otomatis pair aktif yang sudah 24 jam tidak ada aktivitas
+  const now = Date.now();
+  const active = db
+    .prepare("SELECT * FROM pairs WHERE (user_a = ? OR user_b = ?) AND status = 'active' ORDER BY id DESC LIMIT 1")
+    .get(me, me);
+  if (active) {
+    const last = Math.max(active.last_activity, active.started_at);
+    if (now - last > INACTIVE_END_MS) {
+      endPair(active, "inactive");
+    }
+    return {
+      state: "matched",
+      pair: pairView(active, me),
+      messages: db
+        .prepare("SELECT * FROM messages WHERE pair_id = ? ORDER BY id ASC LIMIT 500")
+        .all(active.id)
+        .map((m) => messageView(m, me)),
+    };
+  }
+
+  // pair terakhir yang sudah selesai dan belum ditutup
+  const ended = db
+    .prepare(
+      `SELECT * FROM pairs WHERE (user_a = ? OR user_b = ?) AND status != 'active'
+       AND ((user_a = ? AND dismissed_a = 0) OR (user_b = ? AND dismissed_b = 0))
+       ORDER BY id DESC LIMIT 1`
+    )
+    .get(me, me, me, me);
+  if (ended) {
+    return {
+      state: "ended",
+      pair: pairView(ended, me),
+      messages: db
+        .prepare("SELECT * FROM messages WHERE pair_id = ? ORDER BY id ASC LIMIT 500")
+        .all(ended.id)
+        .map((m) => messageView(m, me)),
+    };
+  }
+
+  const waiting = waitingUsers.get(me);
+  if (waiting) {
+    return { state: "searching", queued_since: waiting.since, pair: null, messages: [] };
+  }
+  return { state: "idle", pair: null, messages: [] };
+}
+
+/* ---------- pair lifecycle ---------- */
+function endPair(p, reason) {
+  if (!p || p.status !== "active") return p;
+  const now = Date.now();
+  db.prepare("UPDATE pairs SET status = 'ended', ended_at = ?, end_reason = ? WHERE id = ?").run(now, reason, p.id);
+  // permintaan teman yang belum dijawab batal otomatis
+  db.prepare("UPDATE friend_requests SET status = 'cancelled' WHERE pair_id = ? AND status = 'pending'").run(p.id);
+  return pairById(p.id);
+}
+
+function pushState(me) {
+  for (const s of socketsOf(me)) {
+    s.emit("anon:state", anonStateFor(me));
+  }
+}
+
+/* ---------- REST ---------- */
+app.get("/api/health", (_req, res) => res.json({ ok: true }));
+
+app.get("/api/config", (_req, res) => {
+  res.json({ google_configured: !!(GOOGLE_CLIENT_ID && GOOGLE_CLIENT_SECRET), demo_login: ALLOW_DEMO_LOGIN });
+});
+
+/* --- Google OAuth --- */
+app.get("/api/auth/google", (req, res) => {
+  if (!GOOGLE_CLIENT_ID || !GOOGLE_CLIENT_SECRET) {
+    return res.status(501).json({
+      error: "Google OAuth belum dikonfigurasi",
+      hint: "Set GOOGLE_CLIENT_ID dan GOOGLE_CLIENT_SECRET di environment server, atau pakai login demo (POST /api/auth/google/demo).",
+    });
+  }
+  const state = crypto.randomBytes(16).toString("hex");
+  const redirect = `${PUBLIC_URL}/api/auth/google/callback`;
+  const url =
+    "https://accounts.google.com/o/oauth2/v2/auth?" +
+    new URLSearchParams({
+      client_id: GOOGLE_CLIENT_ID,
+      redirect_uri: redirect,
+      response_type: "code",
+      scope: "openid email profile",
+      state,
+      prompt: "select_account",
+    });
+  res.json({ url });
+});
+
+app.get("/api/auth/google/callback", async (req, res) => {
+  const { code, state } = req.query;
+  if (!code || !state || !GOOGLE_CLIENT_ID || !GOOGLE_CLIENT_SECRET) {
+    return res.status(400).send("Permintaan login Google tidak valid.");
+  }
+  try {
+    const redirect = `${PUBLIC_URL}/api/auth/google/callback`;
+    const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        code: String(code),
+        client_id: GOOGLE_CLIENT_ID,
+        client_secret: GOOGLE_CLIENT_SECRET,
+        redirect_uri: redirect,
+        grant_type: "authorization_code",
+      }),
+    });
+    const tok = await tokenRes.json();
+    if (!tok.access_token) throw new Error("token exchange gagal");
+    const infoRes = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
+      headers: { Authorization: `Bearer ${tok.access_token}` },
+    });
+    const info = await infoRes.json();
+    if (!info.sub || !info.email) throw new Error("profil google tidak lengkap");
+    const user = upsertGoogleUser(info.sub, info.email);
+    const token = sign(user);
+    // kirim token ke frontend lewat fragment
+    res.redirect(`/#/login-google?token=${encodeURIComponent(token)}`);
+  } catch (e) {
+    res.status(400).send("Gagal masuk dengan Google. Coba lagi.");
+  }
+});
+
+function upsertGoogleUser(sub, email) {
+  const now = Date.now();
+  let user = db.prepare("SELECT * FROM users WHERE google_id = ?").get(String(sub));
+  if (!user && email) {
+    user = db.prepare("SELECT * FROM users WHERE email = ?").get(String(email).toLowerCase());
+    if (user) {
+      db.prepare("UPDATE users SET google_id = ? WHERE id = ?").run(String(sub), user.id);
+      user = userById(user.id);
+    }
+  }
+  if (!user) {
+    const info = db
+      .prepare("INSERT INTO users (google_id, email, created_at) VALUES (?, ?, ?)")
+      .run(String(sub), String(email).toLowerCase(), now);
+    user = userById(info.lastInsertRowid);
+  }
+  return user;
+}
+
+/* login demo: hanya untuk pengembangan/testing, mensimulasikan akun Google */
+app.post("/api/auth/google/demo", (req, res) => {
+  if (!ALLOW_DEMO_LOGIN) return res.status(403).json({ error: "demo login dimatikan" });
+  const email = String(req.body?.email || "").trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: "email tidak valid" });
+  const user = upsertGoogleUser(`demo:${email}`, email);
+  res.json({ token: sign(user), user: publicMe(user) });
+});
+
+app.post("/api/logout", (_req, res) => res.json({ ok: true }));
+
+app.get("/api/me", auth, (req, res) => {
+  const user = userById(req.user.id);
+  if (!user) return res.status(404).json({ error: "not found" });
+  res.json({ user: publicMe(user) });
+});
+
+/* onboarding: wajib isi tanggal lahir + gender */
+app.post("/api/onboarding", auth, (req, res) => {
+  const { birth_date, gender } = req.body || {};
+  if (!isValidDate(birth_date)) return res.status(400).json({ error: "Tanggal lahir tidak valid." });
+  if (!VALID_GENDERS.includes(gender)) return res.status(400).json({ error: "Pilih jenis kelamin." });
+  const age = calcAge(birth_date);
+  if (age == null || age < 18) {
+    return res.status(403).json({ error: "Jumpa hanya untuk 18 tahun ke atas.", code: "underage" });
+  }
+  const user = userById(req.user.id);
+  if (user.birth_date && user.birth_date !== birth_date) {
+    if (user.birth_date_changed >= 1) {
+      return res.status(403).json({ error: "Tanggal lahir hanya bisa diubah 1 kali.", code: "birth_date_locked" });
+    }
+    db.prepare("UPDATE users SET birth_date = ?, birth_date_changed = 1 WHERE id = ?").run(birth_date, user.id);
+  } else {
+    db.prepare("UPDATE users SET birth_date = ? WHERE id = ?").run(birth_date, user.id);
+  }
+  db.prepare("UPDATE users SET gender = ? WHERE id = ?").run(gender, user.id);
+  res.json({ user: publicMe(userById(user.id)) });
+});
+
+app.patch("/api/me", auth, (req, res) => {
+  const { username, bio } = req.body || {};
+  const cur = userById(req.user.id);
+  if (username !== undefined) {
+    const uname = String(username).trim().toLowerCase();
+    if (!/^[a-z0-9_]{3,20}$/.test(uname)) {
+      return res.status(400).json({ error: "Username 3–20 karakter: huruf kecil, angka, garis bawah." });
+    }
+    if (uname !== cur.username) {
+      if (cur.username && cur.username_changed_at && Date.now() - cur.username_changed_at < 30 * 24 * 3600 * 1000) {
+        return res.status(403).json({ error: "Username bisa diganti 1 kali tiap 30 hari." });
+      }
+      const taken = db.prepare("SELECT 1 FROM users WHERE username = ? AND id != ?").get(uname, cur.id);
+      if (taken) return res.status(409).json({ error: "Username sudah dipakai." });
+      db.prepare("UPDATE users SET username = ?, username_changed_at = ? WHERE id = ?").run(uname, Date.now(), cur.id);
+    }
+  }
+  if (bio !== undefined) {
+    db.prepare("UPDATE users SET bio = ? WHERE id = ?").run(clean(bio).slice(0, 256), cur.id);
+  }
+  res.json({ user: publicMe(userById(cur.id)) });
+});
+
+app.get("/api/username-available", (req, res) => {
+  const uname = String(req.query.username || "").trim().toLowerCase();
+  if (!/^[a-z0-9_]{3,20}$/.test(uname)) return res.json({ available: false });
+  const taken = !!db.prepare("SELECT 1 FROM users WHERE username = ?").get(uname);
+  res.json({ available: !taken });
+});
+
+app.put("/api/anon/preferences", auth, (req, res) => {
+  const cur = userById(req.user.id);
+  const pref = preferencesOf(cur);
+  const { gender_filter, min_age, max_age } = req.body || {};
+  const gf = ["any", "F", "M"].includes(gender_filter) ? gender_filter : pref.gender_filter;
+  const min = Number.isInteger(min_age) ? Math.min(99, Math.max(18, min_age)) : pref.min_age;
+  const max = Number.isInteger(max_age) ? Math.min(99, Math.max(min, max_age)) : Math.max(min, pref.max_age);
+  db.prepare("UPDATE users SET gender_filter = ?, min_age = ?, max_age = ? WHERE id = ?").run(gf, min, max, cur.id);
+  res.json({ preferences: { gender_filter: gf, min_age: min, max_age: max } });
+});
+
+app.get("/api/anon/state", auth, (req, res) => {
+  res.json(anonStateFor(req.user.id));
+});
+
+app.get("/api/anon/live", (_req, res) => {
+  res.json({ online: onlineUsers.size, chatting: activeChatCount() });
+});
+
+app.get("/api/pairs/:id/messages", auth, (req, res) => {
+  const p = pairById(req.params.id);
+  if (!p || (p.user_a !== req.user.id && p.user_b !== req.user.id))
+    return res.status(404).json({ error: "pair tidak ditemukan" });
+  const msgs = db.prepare("SELECT * FROM messages WHERE pair_id = ? ORDER BY id ASC LIMIT 500").all(p.id);
+  res.json({ messages: msgs.map((m) => messageView(m, req.user.id)) });
+});
+
+app.post("/api/anon/end", auth, (req, res) => {
+  const p = db.prepare("SELECT * FROM pairs WHERE (user_a = ? OR user_b = ?) AND status = 'active' ORDER BY id DESC LIMIT 1").get(req.user.id, req.user.id);
+  if (!p) return res.status(409).json({ error: "Tidak ada chat aktif.", code: "not_in_session" });
+  if (Date.now() < p.started_at + MIN_END_AFTER_MS) {
+    return res.status(409).json({ error: "Tunggu beberapa detik sebelum mengakhiri chat.", code: "too_early" });
+  }
+  const ended = endPair(p, "user_ended");
+  const other = otherOf(p, req.user.id);
+  socketsOf(other).forEach((s) => s.emit("anon:ended", { pair_id: p.id, reason: "partner_left" }));
+  pushState(req.user.id);
+  pushState(other);
+  res.json({ ok: true, pair: pairView(ended, req.user.id) });
+});
+
+app.post("/api/anon/dismiss", auth, (req, res) => {
+  const p = db.prepare("SELECT * FROM pairs WHERE (user_a = ? OR user_b = ?) AND status != 'active' ORDER BY id DESC LIMIT 1").get(req.user.id, req.user.id);
+  if (p) {
+    if (p.user_a === req.user.id) db.prepare("UPDATE pairs SET dismissed_a = 1 WHERE id = ?").run(p.id);
+    else db.prepare("UPDATE pairs SET dismissed_b = 1 WHERE id = ?").run(p.id);
+  }
+  pushState(req.user.id);
+  res.json({ ok: true });
+});
+
+app.post("/api/pairs/:id/friend-request", auth, (req, res) => {
+  const p = pairById(req.params.id);
+  if (!p || (p.user_a !== req.user.id && p.user_b !== req.user.id))
+    return res.status(404).json({ error: "pair tidak ditemukan" });
+  if (p.status !== "active") return res.status(409).json({ error: "Chat sudah berakhir.", code: "not_in_session" });
+  const other = otherOf(p, req.user.id);
+  if (isFriend(req.user.id, other)) return res.status(409).json({ error: "Kalian sudah berteman.", code: "already_friends" });
+  if (isBlocked(req.user.id, other)) return res.status(403).json({ error: "Tidak bisa menambah teman.", code: "blocked" });
+  if (Date.now() < p.started_at + FRIEND_REQUEST_MIN_MS) {
+    return res.status(409).json({
+      error: "Ajakan teman baru bisa dikirim setelah ngobrol 1 menit.",
+      code: "too_early",
+    });
+  }
+  const existing = friendRequestForPair(p.id);
+  if (existing) {
+    if (existing.status === "pending") return res.status(409).json({ error: "Permintaan sudah dikirim.", code: "friend_request_exists" });
+    return res.status(409).json({ error: "Permintaan teman tidak tersedia.", code: "friend_request_closed" });
+  }
+  // batas harian
+  const since = Date.now() - 24 * 3600 * 1000;
+  const today = db.prepare("SELECT COUNT(*) AS c FROM friend_requests WHERE from_id = ? AND created_at > ?").get(req.user.id, since).c;
+  if (today >= FRIEND_REQUEST_DAILY_LIMIT) {
+    return res.status(429).json({ error: "Batas ajakan teman harian tercapai.", code: "daily_limit_reached" });
+  }
+  db.prepare("INSERT INTO friend_requests (pair_id, from_id, to_id, status, created_at) VALUES (?, ?, ?, 'pending', ?)").run(
+    p.id,
+    req.user.id,
+    other,
+    Date.now()
+  );
+  socketsOf(other).forEach((s) => s.emit("anon:friend-request", { pair_id: p.id }));
+  pushState(req.user.id);
+  pushState(other);
+  res.json({ ok: true, pair: pairView(p, req.user.id) });
+});
+
+app.post("/api/pairs/:id/friend-request/:answer", auth, (req, res) => {
+  const p = pairById(req.params.id);
+  if (!p || (p.user_a !== req.user.id && p.user_b !== req.user.id))
+    return res.status(404).json({ error: "pair tidak ditemukan" });
+  const answer = req.params.answer;
+  if (!["accept", "decline"].includes(answer)) return res.status(400).json({ error: "jawaban tidak valid" });
+  const fr = friendRequestForPair(p.id);
+  if (!fr || fr.status !== "pending") return res.status(409).json({ error: "Tidak ada permintaan teman.", code: "friend_request_closed" });
+  if (fr.to_id !== req.user.id) return res.status(403).json({ error: "Bukan untukmu.", code: "invalid_state" });
+  if (answer === "accept") {
+    db.prepare("UPDATE friend_requests SET status = 'accepted' WHERE id = ?").run(fr.id);
+    addFriend(fr.from_id, fr.to_id, "anon");
+    endPair(p, "befriended");
+    [fr.from_id, fr.to_id].forEach((uid) => {
+      socketsOf(uid).forEach((s) => {
+        s.emit("friend:created", { friend_id: uid === fr.from_id ? fr.to_id : fr.from_id });
+        s.emit("anon:ended", { pair_id: p.id, reason: "befriended" });
+      });
+      pushState(uid);
+    });
+  } else {
+    db.prepare("UPDATE friend_requests SET status = 'declined' WHERE id = ?").run(fr.id);
+    [fr.from_id, fr.to_id].forEach((uid) => {
+      socketsOf(uid).forEach((s) => s.emit("anon:friend-request-answer", { pair_id: p.id, accepted: false }));
+      pushState(uid);
+    });
+  }
+  res.json({ ok: true, pair: pairView(pairById(p.id), req.user.id) });
+});
+
+app.post("/api/pairs/:id/report", auth, (req, res) => {
+  const p = pairById(req.params.id);
+  if (!p || (p.user_a !== req.user.id && p.user_b !== req.user.id))
+    return res.status(404).json({ error: "pair tidak ditemukan" });
+  const other = otherOf(p, req.user.id);
+  db.prepare("INSERT INTO reports (reporter_id, reported_id, pair_id, reason, created_at) VALUES (?, ?, ?, ?, ?)").run(
+    req.user.id,
+    other,
+    p.id,
+    clean(req.body?.reason || "").slice(0, 300),
+    Date.now()
+  );
+  const ended = endPair(p, "reported");
+  socketsOf(other).forEach((s) => s.emit("anon:ended", { pair_id: p.id, reason: "partner_left" }));
+  pushState(req.user.id);
+  pushState(other);
+  res.json({ ok: true, pair: pairView(ended, req.user.id) });
+});
+
+app.post("/api/pairs/:id/block", auth, (req, res) => {
+  const p = pairById(req.params.id);
+  if (!p || (p.user_a !== req.user.id && p.user_b !== req.user.id))
+    return res.status(404).json({ error: "pair tidak ditemukan" });
+  const other = otherOf(p, req.user.id);
+  db.prepare("INSERT OR IGNORE INTO blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)").run(req.user.id, other, Date.now());
+  db.prepare("DELETE FROM friends WHERE (user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)").run(
+    req.user.id,
+    other,
+    other,
+    req.user.id
+  );
+  const ended = endPair(p, "blocked");
+  socketsOf(other).forEach((s) => s.emit("anon:ended", { pair_id: p.id, reason: "partner_left" }));
+  socketsOf(other).forEach((s) => s.emit("friend:removed", { friend_id: req.user.id }));
+  pushState(req.user.id);
+  pushState(other);
+  res.json({ ok: true, pair: pairView(ended, req.user.id) });
+});
+
+app.get("/api/blocks", auth, (req, res) => {
+  const rows = db.prepare("SELECT blocked_id, created_at FROM blocks WHERE blocker_id = ? ORDER BY created_at DESC").all(req.user.id);
+  res.json({ blocks: rows.map((r) => ({ user_id: r.blocked_id, created_at: r.created_at })) });
+});
+
+app.delete("/api/blocks/:id", auth, (req, res) => {
+  db.prepare("DELETE FROM blocks WHERE blocker_id = ? AND blocked_id = ?").run(req.user.id, req.params.id);
+  res.json({ ok: true });
+});
+
+/* ---------- friends ---------- */
+app.get("/api/friends", auth, (req, res) => {
+  const rows = db.prepare("SELECT * FROM friends WHERE user_id = ? ORDER BY created_at DESC").all(req.user.id);
+  const out = rows
+    .map((r) => {
+      const u = userById(r.friend_id);
+      if (!u) return null;
+      const last = db
+        .prepare(
+          `SELECT * FROM friend_messages
+           WHERE (user_a = ? AND user_b = ?) OR (user_a = ? AND user_b = ?)
+           ORDER BY id DESC LIMIT 1`
+        )
+        .get(req.user.id, r.friend_id, r.friend_id, req.user.id);
+      const unread = db
+        .prepare(
+          `SELECT COUNT(*) AS c FROM friend_messages
+           WHERE (user_a = ? AND user_b = ?) OR (user_a = ? AND user_b = ?)
+           AND sender_id = ? AND read_at IS NULL`
+        )
+        .get(req.user.id, r.friend_id, r.friend_id, req.user.id, r.friend_id).c;
+      return {
+        user_id: r.friend_id,
+        origin: r.origin,
+        online: onlineUsers.has(r.friend_id),
+        last_message: last ? { mine: last.sender_id === req.user.id, body: last.body, created_at: last.created_at } : null,
+        unread_count: unread,
+      };
+    })
+    .filter(Boolean);
+  res.json({ friends: out });
+});
+
+app.delete("/api/friends/:id", auth, (req, res) => {
+  const id = Number(req.params.id);
+  db.prepare("DELETE FROM friends WHERE (user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)").run(
+    req.user.id,
+    id,
+    id,
+    req.user.id
+  );
+  socketsOf(id).forEach((s) => s.emit("friend:removed", { friend_id: req.user.id }));
+  res.json({ ok: true });
+});
+
+app.get("/api/friends/:id/messages", auth, (req, res) => {
+  const id = Number(req.params.id);
+  if (!isFriend(req.user.id, id)) return res.status(403).json({ error: "bukan teman" });
+  const rows = db
+    .prepare(
+      `SELECT * FROM friend_messages WHERE (user_a = ? AND user_b = ?) OR (user_a = ? AND user_b = ?) ORDER BY id ASC LIMIT 500`
+    )
+    .all(req.user.id, id, id, req.user.id);
+  db.prepare(
+    `UPDATE friend_messages SET read_at = ? WHERE (user_a = ? AND user_b = ?) OR (user_a = ? AND user_b = ?) AND sender_id = ? AND read_at IS NULL`
+  ).run(Date.now(), req.user.id, id, id, req.user.id, id);
+  res.json({ messages: rows.map((m) => ({ id: m.id, mine: m.sender_id === req.user.id, body: m.body, created_at: m.created_at })) });
+});
+
+app.post("/api/friends/:id/messages", auth, (req, res) => {
+  const id = Number(req.params.id);
+  if (!isFriend(req.user.id, id)) return res.status(403).json({ error: "bukan teman" });
+  const text = clean(req.body?.body);
+  if (!text) return res.status(400).json({ error: "pesan kosong" });
+  const now = Date.now();
+  const info = db
+    .prepare("INSERT INTO friend_messages (user_a, user_b, sender_id, body, created_at) VALUES (?, ?, ?, ?, ?)")
+    .run(req.user.id, id, req.user.id, text, now);
+  const msg = { id: info.lastInsertRowid, mine: true, body: text, created_at: now };
+  socketsOf(id).forEach((s) => s.emit("friend:message", { friend_id: req.user.id, message: { ...msg, mine: false } }));
+  res.json({ message: msg });
+});
+
+/* ---------- realtime ---------- */
+const server = http.createServer(app);
+const io = new Server(server, { cors: { origin: "*" } });
+
+const waitingUsers = new Map(); // userId -> { since, socket }
+const socketsByUser = new Map(); // userId -> Set<socket>
+const onlineUsers = new Set();
+
+function socketsOf(uid) {
+  return Array.from(socketsByUser.get(uid) || []);
+}
+function activeChatCount() {
+  return db.prepare("SELECT COUNT(*) AS c FROM pairs WHERE status = 'active'").get().c;
+}
+
+function emitPresence() {
+  io.emit("presence", { online: onlineUsers.size, chatting: activeChatCount() });
+}
+
+function tryMatch(socket, user) {
+  for (const [id, entry] of waitingUsers) {
+    if (id === user.id) continue;
+    const other = userById(id);
+    if (!other) continue;
+    if (isBlocked(user.id, id)) continue;
+    if (!compatible(user, other)) continue;
+    waitingUsers.delete(id);
+    // buat pair baru
+    const now = Date.now();
+    const info = db
+      .prepare("INSERT INTO pairs (user_a, user_b, status, started_at, last_activity) VALUES (?, ?, 'active', ?, ?)")
+      .run(user.id, id, now, now);
+    const p = pairById(info.lastInsertRowid);
+    const room = `pair:${p.id}`;
+    entry.socket.join(room);
+    socket.join(room);
+    entry.socket.emit("anon:matched", { pair_id: p.id, partner: publicPartner(user), started_at: now, end_allowed_at: now + MIN_END_AFTER_MS });
+    socket.emit("anon:matched", { pair_id: p.id, partner: publicPartner(other), started_at: now, end_allowed_at: now + MIN_END_AFTER_MS });
+    pushState(user.id);
+    pushState(id);
+    emitPresence();
+    return true;
+  }
+  return false;
+}
+
+io.use((socket, next) => {
+  try {
+    socket.user = jwt.verify(socket.handshake.auth?.token, JWT_SECRET);
+    next();
+  } catch {
+    next(new Error("unauthorized"));
+  }
+});
+
+io.on("connection", (socket) => {
+  const user = userById(socket.user.id);
+  if (!user) return socket.disconnect(true);
+  const uid = user.id;
+  if (!socketsByUser.has(uid)) socketsByUser.set(uid, new Set());
+  socketsByUser.get(uid).add(socket);
+  onlineUsers.add(uid);
+  socket.join(`user:${uid}`);
+  emitPresence();
+
+  socket.emit("presence", { online: onlineUsers.size, chatting: activeChatCount() });
+  socket.emit("anon:state", anonStateFor(uid));
+  // gabungkan socket ke room pair aktif (supaya tetap menerima pesan setelah reload)
+  const activePair = db.prepare("SELECT id FROM pairs WHERE (user_a = ? OR user_b = ?) AND status = 'active' ORDER BY id DESC LIMIT 1").get(uid, uid);
+  if (activePair) socket.join(`pair:${activePair.id}`);
+
+  socket.on("anon:queue", () => {
+    if (waitingUsers.has(uid)) return;
+    const active = db.prepare("SELECT 1 FROM pairs WHERE (user_a = ? OR user_b = ?) AND status = 'active'").get(uid, uid);
+    if (active) return;
+    const u = userById(uid);
+    if (!u.birth_date || !u.gender) return socket.emit("anon:error", { code: "onboarding_required" });
+    waitingUsers.set(uid, { since: Date.now(), socket });
+    if (!tryMatch(socket, u)) {
+      socket.emit("anon:searching", { queued_since: waitingUsers.get(uid).since });
+      pushState(uid);
+    }
+  });
+
+  socket.on("anon:cancel", () => {
+    waitingUsers.delete(uid);
+    socket.emit("anon:cancelled");
+    pushState(uid);
+  });
+
+  socket.on("anon:typing", () => {
+    const p = db.prepare("SELECT * FROM pairs WHERE (user_a = ? OR user_b = ?) AND status = 'active'").get(uid, uid);
+    if (!p) return;
+    io.to(`pair:${p.id}`).emit("anon:typing", { pair_id: p.id, user_id: uid });
+  });
+
+  socket.on("anon:send", ({ pair_id, body, client_msg_id }) => {
+    const p = pairById(pair_id);
+    if (!p || p.status !== "active" || (p.user_a !== uid && p.user_b !== uid)) return;
+    const other = otherOf(p, uid);
+    if (isBlocked(uid, other)) return;
+    const text = clean(body);
+    if (!text) return;
+    if (hasBadWord(text)) {
+      return socket.emit("anon:message-rejected", {
+        pair_id,
+        client_msg_id,
+        category: "word",
+        message: "Pesan ini memuat kata terlarang.",
+      });
+    }
+    if (isLink(text)) {
+      const mineCount = db.prepare("SELECT COUNT(*) AS c FROM messages WHERE pair_id = ? AND sender_id = ?").get(pair_id, uid).c;
+      const theirsCount = db.prepare("SELECT COUNT(*) AS c FROM messages WHERE pair_id = ? AND sender_id = ?").get(pair_id, other).c;
+      if (mineCount < LINK_LOCK_MESSAGES || theirsCount < LINK_LOCK_MESSAGES) {
+        return socket.emit("anon:message-rejected", {
+          pair_id,
+          client_msg_id,
+          category: "url",
+          message: "Tautan dan akun sosmed belum terbuka.",
+          unlock: { required: LINK_LOCK_MESSAGES, mine: mineCount, theirs: theirsCount },
+        });
+      }
+    }
+    const now = Date.now();
+    const info = db
+      .prepare("INSERT INTO messages (pair_id, sender_id, body, created_at) VALUES (?, ?, ?, ?)")
+      .run(pair_id, uid, text, now);
+    db.prepare("UPDATE pairs SET last_activity = ? WHERE id = ?").run(now, pair_id);
+    const msg = { id: info.lastInsertRowid, body: text, created_at: now };
+    socket.emit("anon:message", { pair_id, message: { ...msg, mine: true }, sender_id: uid, client_msg_id });
+    socketsOf(other)
+      .filter((s) => s.id !== socket.id)
+      .forEach((s) => s.emit("anon:message", { pair_id, message: { ...msg, mine: false }, sender_id: uid }));
+    // socket lain milik pengirim (tab lain)
+    socketsOf(uid)
+      .filter((s) => s.id !== socket.id)
+      .forEach((s) => s.emit("anon:message", { pair_id, message: { ...msg, mine: true }, sender_id: uid }));
+  });
+
+  socket.on("friend:send", ({ friend_id, body }) => {
+    const fid = Number(friend_id);
+    if (!isFriend(uid, fid)) return;
+    const text = clean(body);
+    if (!text) return;
+    const now = Date.now();
+    const info = db
+      .prepare("INSERT INTO friend_messages (user_a, user_b, sender_id, body, created_at) VALUES (?, ?, ?, ?, ?)")
+      .run(uid, fid, uid, text, now);
+    const msg = { id: info.lastInsertRowid, mine: false, body: text, created_at: now };
+    socketsOf(fid).forEach((s) => s.emit("friend:message", { friend_id: uid, message: msg }));
+    socket.emit("friend:message", { friend_id: fid, message: { ...msg, mine: true } });
+  });
+
+  socket.on("friend:read", ({ friend_id }) => {
+    const fid = Number(friend_id);
+    db.prepare(
+      `UPDATE friend_messages SET read_at = ? WHERE (user_a = ? AND user_b = ?) OR (user_a = ? AND user_b = ?) AND sender_id = ? AND read_at IS NULL`
+    ).run(Date.now(), uid, fid, fid, uid, fid);
+  });
+
+  socket.on("disconnect", () => {
+    waitingUsers.delete(uid);
+    const set = socketsByUser.get(uid);
+    if (set) {
+      set.delete(socket);
+      if (set.size === 0) {
+        socketsByUser.delete(uid);
+        onlineUsers.delete(uid);
+      }
+    }
+    emitPresence();
+  });
+});
+
+/* sweep: tutup chat yang 24 jam tidak aktif */
+setInterval(() => {
+  const now = Date.now();
+  const rows = db.prepare("SELECT * FROM pairs WHERE status = 'active'").all();
+  for (const p of rows) {
+    const last = Math.max(p.last_activity, p.started_at);
+    if (now - last > INACTIVE_END_MS) {
+      endPair(p, "inactive");
+      pushState(p.user_a);
+      pushState(p.user_b);
+    }
+  }
+  emitPresence();
+}, 60_000);
+
+server.listen(PORT, () => console.log(`Jumpa clone server running on http://localhost:${PORT}`));
+
+/* ---------- serve client build (production) ---------- */
+const CLIENT_DIST = process.env.CLIENT_DIST || path.resolve(__dirname, "..", "..", "client", "dist");
+if (fs.existsSync(CLIENT_DIST)) {
+  app.use(express.static(CLIENT_DIST));
+  app.get("*", (req, res, next) => {
+    if (req.path.startsWith("/api") || req.path.startsWith("/socket.io")) return next();
+    res.sendFile(path.join(CLIENT_DIST, "index.html"));
+  });
+}
