@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, getToken, setToken } from "../lib/api.js";
+import { fileToDataUrl } from "../lib/image.js";
 import { Icon } from "../components/Icons.jsx";
 import { Banner, Button, Field, PageLoading, inputCls } from "../components/ui.jsx";
 
@@ -295,6 +296,32 @@ function Config() {
   const updPlan = (id, patch) => upd({ vip_plans: { ...cfg.vip_plans, [id]: { ...cfg.vip_plans[id], ...patch } } });
   const updPack = (i, patch) => upd({ coin_packs: cfg.coin_packs.map((p, idx) => (idx === i ? { ...p, ...patch } : p)) });
   const updFeat = (k, v) => upd({ features: { ...cfg.features, [k]: v } });
+  const addPlan = () => {
+    let id = "paket";
+    let n = 1;
+    while (cfg.vip_plans[id]) id = `paket${++n}`;
+    upd({ vip_plans: { ...cfg.vip_plans, [id]: { id, label: "Paket Baru", days: 14, price: 1000, price_usd: 0 } } });
+  };
+  const removePlan = (id) => {
+    if (Object.keys(cfg.vip_plans).length <= 1) { setErr("Minimal harus ada satu paket VIP."); return; }
+    const next = { ...cfg.vip_plans };
+    delete next[id];
+    setErr("");
+    upd({ vip_plans: next });
+  };
+  const addPack = () => {
+    upd({
+      coin_packs: [
+        ...cfg.coin_packs,
+        { id: `pack-${Date.now().toString(36)}`, label: "Paket Baru", coins: 300, price_usd: 3.49, price_idr: 0 },
+      ],
+    });
+  };
+  const removePack = (i) => {
+    if (cfg.coin_packs.length <= 1) { setErr("Minimal harus ada satu paket koin."); return; }
+    setErr("");
+    upd({ coin_packs: cfg.coin_packs.filter((_, idx) => idx !== i) });
+  };
 
   async function save() {
     setBusy(true);
@@ -319,10 +346,8 @@ function Config() {
       {msg && <Banner tone="success" icon={<Icon.Check size={16} />}>{msg}</Banner>}
       {err && <Banner tone="danger" icon={<Icon.X size={16} />}>{err}</Banner>}
 
-      <Banner tone={cfg.payment?.borderpay_configured ? "success" : "danger"} icon={cfg.payment?.borderpay_configured ? <Icon.Check size={16} /> : <Icon.X size={16} />}>
-        {cfg.payment?.borderpay_configured
-          ? "BorderPay terpasang. Webhook: " + (cfg.payment.webhook_configured ? "siap." : "BORDERPAY_WEBHOOK_TOKEN belum di-set.")
-          : "BorderPay belum dikonfigurasi: set BORDERPAY_API_KEY (dan BORDERPAY_WEBHOOK_TOKEN) di environment server."}
+      <Banner tone="info" icon={<Icon.Info size={16} />}>
+        Pengaturan gateway, mode otomatis/manual, API key, dan QRIS DANA ada di tab <b>Pembayaran</b>.
       </Banner>
 
       <section className="rounded-2xl border border-neutral-200 bg-white p-4">
@@ -341,13 +366,25 @@ function Config() {
         <h3 className="text-sm font-bold">Paket VIP (harga dalam koin)</h3>
         <div className="mt-3 space-y-2.5">
           {Object.values(cfg.vip_plans).map((p) => (
-            <div key={p.id} className="grid grid-cols-[1fr_70px_90px] items-center gap-2">
-              <input value={p.label} onChange={(e) => updPlan(p.id, { label: e.target.value })} className={inputCls} />
+            <div key={p.id} className="grid grid-cols-[1fr_64px_84px_34px] items-center gap-2">
+              <input value={p.label} onChange={(e) => updPlan(p.id, { label: e.target.value })} className={inputCls} placeholder="Nama paket" />
               <input type="number" min={1} value={p.days} onChange={(e) => updPlan(p.id, { days: Number(e.target.value) })} className={inputCls} title="hari" />
               <input type="number" min={0} value={p.price} onChange={(e) => updPlan(p.id, { price: Number(e.target.value) })} className={inputCls} title="koin" />
+              <button
+                type="button"
+                onClick={() => removePlan(p.id)}
+                className="grid h-9 w-9 place-items-center rounded-xl text-red-500 transition hover:bg-red-50"
+                title="Hapus paket"
+                aria-label="Hapus paket"
+              >
+                <Icon.Trash size={15} />
+              </button>
             </div>
           ))}
         </div>
+        <Button type="button" size="sm" variant="secondary" className="mt-3" onClick={addPlan}>
+          <Icon.UserPlus size={14} /> Tambah paket VIP
+        </Button>
         <p className="mt-1.5 text-xs text-neutral-400">Kolom: nama · hari · harga koin.</p>
       </section>
 
@@ -355,14 +392,26 @@ function Config() {
         <h3 className="text-sm font-bold">Paket top-up koin</h3>
         <div className="mt-3 space-y-2.5">
           {cfg.coin_packs.map((p, i) => (
-            <div key={p.id} className="grid grid-cols-[1fr_90px_90px] items-center gap-2">
-              <span className="text-xs font-semibold text-neutral-500">{p.id}</span>
+            <div key={p.id + i} className="grid grid-cols-[1fr_72px_78px_34px] items-center gap-2">
+              <input value={p.label || ""} onChange={(e) => updPack(i, { label: e.target.value })} className={inputCls} placeholder="Nama paket" />
               <input type="number" min={1} value={p.coins} onChange={(e) => updPack(i, { coins: Number(e.target.value) })} className={inputCls} title="koin" />
-              <input type="number" min={0} value={p.price_usd} onChange={(e) => updPack(i, { price_usd: Number(e.target.value) })} className={inputCls} title="USD" />
+              <input type="number" min={0} step="0.01" value={p.price_usd} onChange={(e) => updPack(i, { price_usd: Number(e.target.value) })} className={inputCls} title="USD" />
+              <button
+                type="button"
+                onClick={() => removePack(i)}
+                className="grid h-9 w-9 place-items-center rounded-xl text-red-500 transition hover:bg-red-50"
+                title="Hapus paket"
+                aria-label="Hapus paket"
+              >
+                <Icon.Trash size={15} />
+              </button>
             </div>
           ))}
         </div>
-        <p className="mt-1.5 text-xs text-neutral-400">Kolom: id · jumlah koin · harga USD (dikonversi ke rupiah untuk BorderPay).</p>
+        <Button type="button" size="sm" variant="secondary" className="mt-3" onClick={addPack}>
+          <Icon.UserPlus size={14} /> Tambah paket koin
+        </Button>
+        <p className="mt-1.5 text-xs text-neutral-400">Kolom: nama · jumlah koin · harga USD (dikonversi ke rupiah untuk BorderPay). Tekan simpan agar berlaku.</p>
       </section>
 
       <section className="rounded-2xl border border-neutral-200 bg-white p-4">
@@ -394,6 +443,411 @@ function Config() {
   );
 }
 
+
+function PaymentConfig() {
+  const [p, setP] = useState(null);
+  const [form, setForm] = useState({});
+  const [msg, setMsg] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [testMsg, setTestMsg] = useState("");
+  const fileRef = useRef(null);
+
+  const load = useCallback(() => {
+    adminApi("/admin/config")
+      .then((d) => {
+        setP(d.payment);
+        setForm({ ...d.payment, api_key: "", webhook_token: "", manual_qris_image: "" });
+      })
+      .catch((e) => setErr(e.message));
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  if (!p) return <PageLoading />;
+
+  const set = (patch) => setForm((f) => ({ ...f, ...patch }));
+
+  async function pickQris(e) {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    try {
+      const dataUrl = await fileToDataUrl(f, { maxDim: 900, quality: 0.85 });
+      set({ manual_qris_image: dataUrl });
+      setErr("");
+    } catch (er) {
+      setErr(er.message);
+    }
+  }
+
+  async function save() {
+    setBusy(true);
+    setMsg("");
+    setErr("");
+    setTestMsg("");
+    try {
+      const body = {
+        gateway: form.gateway,
+        mode: form.mode,
+        manual_enabled: !!form.manual_enabled,
+        methods: form.methods,
+        usd_to_idr: Number(form.usd_to_idr) || 16000,
+        manual_note: form.manual_note || "",
+        manual_dana: form.manual_dana || "",
+        manual_merchant: form.manual_merchant || "",
+      };
+      if (form.api_key) body.api_key = form.api_key;
+      if (form.webhook_token) body.webhook_token = form.webhook_token;
+      if (form.manual_qris_image) body.manual_qris_image = form.manual_qris_image;
+      const d = await adminApi("/admin/payment", { method: "PUT", body });
+      setP(d.payment);
+      setForm({ ...d.payment, api_key: "", webhook_token: "", manual_qris_image: "" });
+      setMsg("Pengaturan pembayaran tersimpan dan langsung berlaku.");
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function clearKey(field) {
+    if (!confirm("Hapus data ini dari server?")) return;
+    setBusy(true);
+    try {
+      const d = await adminApi("/admin/payment", { method: "PUT", body: { [field]: "" , [`${field}_clear`]: true } });
+      setP(d.payment);
+      setMsg("Dihapus.");
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function testKey() {
+    setBusy(true);
+    setTestMsg("");
+    setErr("");
+    try {
+      const d = await adminApi("/admin/payment/test", { method: "POST", body: { api_key: form.api_key || "" } });
+      setTestMsg(d.message);
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const isManual = form.gateway === "manual" || form.mode === "manual";
+
+  return (
+    <div className="space-y-5">
+      <div className="flex items-center justify-between">
+        <h2 className="text-sm font-bold uppercase tracking-wider text-neutral-400">Pembayaran</h2>
+        <Button size="sm" onClick={save} disabled={busy}>{busy ? "Menyimpan…" : "Simpan"}</Button>
+      </div>
+      {msg && <Banner tone="success" icon={<Icon.Check size={16} />}>{msg}</Banner>}
+      {err && <Banner tone="danger" icon={<Icon.X size={16} />}>{err}</Banner>}
+
+      <section className="rounded-2xl border border-neutral-200 bg-white p-4">
+        <h3 className="text-sm font-bold">Mode pembayaran</h3>
+        <div className="mt-3 grid gap-2 sm:grid-cols-2">
+          <button
+            type="button"
+            onClick={() => set({ gateway: "borderpay", mode: "auto" })}
+            className={`rounded-2xl border-2 p-3 text-left transition ${form.gateway === "borderpay" && form.mode === "auto" ? "border-brand bg-brand-50" : "border-neutral-200 hover:border-neutral-300"}`}
+          >
+            <p className="text-sm font-bold">Otomatis (BorderPay)</p>
+            <p className="mt-0.5 text-xs text-neutral-500">QRIS / VA otomatis, koin masuk setelah lunas via webhook.</p>
+          </button>
+          <button
+            type="button"
+            onClick={() => set({ gateway: "manual", mode: "manual" })}
+            className={`rounded-2xl border-2 p-3 text-left transition ${form.gateway === "manual" ? "border-brand bg-brand-50" : "border-neutral-200 hover:border-neutral-300"}`}
+          >
+            <p className="text-sm font-bold">Manual (QRIS DANA)</p>
+            <p className="mt-0.5 text-xs text-neutral-500">Pengguna scan QRIS DANA lalu kirim bukti transfer; admin verifikasi.</p>
+          </button>
+        </div>
+        <label className="mt-3 flex items-center justify-between gap-3 rounded-xl bg-neutral-50 px-3 py-2.5 text-sm">
+          <span>Izinkan konfirmasi manual saat gateway otomatis (fallback)</span>
+          <input type="checkbox" checked={!!form.manual_enabled} onChange={(e) => set({ manual_enabled: e.target.checked })} className="h-4 w-4 accent-brand" />
+        </label>
+      </section>
+
+      {isManual && (
+        <section className="rounded-2xl border border-neutral-200 bg-white p-4">
+          <h3 className="text-sm font-bold">Info pembayaran manual</h3>
+          <div className="mt-3 space-y-3">
+            <Field label="Nomor / akun DANA">
+              <input value={form.manual_dana || ""} onChange={(e) => set({ manual_dana: e.target.value })} className={inputCls} placeholder="0812xxxxxxxx" />
+            </Field>
+            <Field label="Nama merchant / penerima">
+              <input value={form.manual_merchant || ""} onChange={(e) => set({ manual_merchant: e.target.value })} className={inputCls} placeholder="NgobrolYuk Store" />
+            </Field>
+            <Field label="Gambar QRIS DANA" hint="Upload screenshot QRIS dari aplikasi DANA Merchant. Ditampilkan ke pengguna saat membayar.">
+              <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={pickQris} />
+              {form.manual_qris_image ? (
+                <div className="flex items-start gap-3">
+                  <img src={form.manual_qris_image} alt="QRIS DANA" className="h-32 w-32 rounded-2xl border border-neutral-200 object-contain" />
+                  <Button type="button" size="sm" variant="ghost" onClick={() => set({ manual_qris_image: "" })}>Batal</Button>
+                </div>
+              ) : p.manual_qris_image ? (
+                <div className="flex items-start gap-3">
+                  <img src={p.manual_qris_image} alt="QRIS DANA tersimpan" className="h-32 w-32 rounded-2xl border border-neutral-200 object-contain" />
+                  <div className="grid gap-1.5">
+                    <Button type="button" size="sm" variant="secondary" onClick={() => fileRef.current?.click()}>Ganti gambar</Button>
+                    <Button type="button" size="sm" variant="ghost" className="text-red-500" onClick={() => clearKey("manual_qris_image")}>Hapus</Button>
+                  </div>
+                </div>
+              ) : (
+                <button type="button" onClick={() => fileRef.current?.click()} className="flex w-full flex-col items-center gap-1 rounded-2xl border-2 border-dashed border-neutral-300 bg-neutral-50 px-4 py-5 text-neutral-500 hover:border-brand hover:text-brand">
+                  <Icon.Image size={22} />
+                  <span className="text-xs font-semibold">Pilih gambar QRIS</span>
+                </button>
+              )}
+            </Field>
+            <Field label="Catatan / instruksi untuk pengguna">
+              <textarea value={form.manual_note || ""} onChange={(e) => set({ manual_note: e.target.value })} rows={3} className={inputCls} placeholder="Scan QRIS DANA di atas, lalu unggah bukti transfer. Koin masuk setelah diverifikasi admin." />
+            </Field>
+          </div>
+        </section>
+      )}
+
+      {!isManual && (
+        <section className="rounded-2xl border border-neutral-200 bg-white p-4">
+          <h3 className="text-sm font-bold">BorderPay (otomatis)</h3>
+          <div className="mt-3 space-y-3">
+            <Field label="API key" hint={p.borderpay_key_set ? `Tersimpan: ${p.borderpay_key_hint} (${p.borderpay_key_is_test ? "test/sandbox" : "live"}). Isi hanya jika ingin mengganti.` : "Belum ada. Format: bp_live_… atau bp_test_…"}>
+              <input value={form.api_key || ""} onChange={(e) => set({ api_key: e.target.value })} className={inputCls} placeholder="bp_live_..." autoComplete="off" />
+            </Field>
+            <div className="flex flex-wrap gap-1.5">
+              <Button type="button" size="sm" variant="secondary" onClick={testKey} disabled={busy}>Uji API key</Button>
+              {p.borderpay_key_set && <Button type="button" size="sm" variant="ghost" className="text-red-500" onClick={() => clearKey("api_key")} disabled={busy}>Hapus API key</Button>}
+            </div>
+            {testMsg && <Banner tone="success" icon={<Icon.Check size={16} />}>{testMsg}</Banner>}
+            <Field label="Token webhook" hint={p.webhook_token_set ? "Tersimpan. Isi hanya jika ingin mengganti." : "Belum ada. Format: bpt_…"}>
+              <input value={form.webhook_token || ""} onChange={(e) => set({ webhook_token: e.target.value })} className={inputCls} placeholder="bpt_..." autoComplete="off" />
+            </Field>
+            {p.webhook_token_set && <Button type="button" size="sm" variant="ghost" className="text-red-500" onClick={() => clearKey("webhook_token")} disabled={busy}>Hapus token webhook</Button>}
+            <Field label="URL webhook (tempel di dashboard BorderPay)">
+              <input readOnly value={p.webhook_url} onFocus={(e) => e.target.select()} className={inputCls} />
+            </Field>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <label className="flex items-center justify-between gap-3 rounded-xl bg-neutral-50 px-3 py-2.5 text-sm">
+                <span>QRIS</span>
+                <input type="checkbox" checked={!!form.methods?.qris} onChange={(e) => set({ methods: { ...form.methods, qris: e.target.checked } })} className="h-4 w-4 accent-brand" />
+              </label>
+              <label className="flex items-center justify-between gap-3 rounded-xl bg-neutral-50 px-3 py-2.5 text-sm">
+                <span>Virtual Account (min Rp10.000)</span>
+                <input type="checkbox" checked={!!form.methods?.va} onChange={(e) => set({ methods: { ...form.methods, va: e.target.checked } })} className="h-4 w-4 accent-brand" />
+              </label>
+            </div>
+            <Field label="Kurs USD → IDR">
+              <input type="number" value={form.usd_to_idr || 16000} onChange={(e) => set({ usd_to_idr: Number(e.target.value) })} className={inputCls} />
+            </Field>
+          </div>
+        </section>
+      )}
+
+      <Button size="lg" onClick={save} disabled={busy} className="w-full">{busy ? "Menyimpan…" : "Simpan pengaturan pembayaran"}</Button>
+    </div>
+  );
+}
+
+function Payments() {
+  const [rows, setRows] = useState(null);
+  const [msg, setMsg] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [preview, setPreview] = useState(null);
+
+  const load = useCallback(() => {
+    adminApi("/admin/payments").then((d) => setRows(d.payments)).catch((e) => setErr(e.message));
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  async function act(id, action, label) {
+    setBusy(true);
+    setErr("");
+    setMsg("");
+    try {
+      await adminApi(`/admin/payments/${id}/${action}`, { method: "POST", body: action === "reject" ? { reason: "Bukti transfer tidak valid / nominal tidak sesuai." } : {} });
+      setMsg(`${label} berhasil.`);
+      load();
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!rows) return <PageLoading />;
+
+  const pendingProof = rows.filter((r) => r.status === "pending" && r.proof_url);
+  const badge = (st) =>
+    st === "paid" ? "bg-green-100 text-green-700" : st === "pending" ? "bg-amber-100 text-amber-700" : "bg-neutral-200 text-neutral-600";
+
+  return (
+    <div className="space-y-3">
+      <h2 className="text-sm font-bold uppercase tracking-wider text-neutral-400">Transaksi</h2>
+      {pendingProof.length > 0 && (
+        <Banner tone="info" icon={<Icon.Clock size={16} />}>
+          <b>{pendingProof.length} bukti transfer</b> menunggu verifikasi.
+        </Banner>
+      )}
+      {msg && <Banner tone="success" icon={<Icon.Check size={16} />}>{msg}</Banner>}
+      {err && <Banner tone="danger" icon={<Icon.X size={16} />}>{err}</Banner>}
+      {rows.length === 0 ? (
+        <p className="py-8 text-center text-sm text-neutral-400">Belum ada transaksi.</p>
+      ) : (
+        <ul className="space-y-2">
+          {rows.map((r) => (
+            <li key={r.id} className={`rounded-2xl border bg-white p-3.5 ${r.status === "pending" && r.proof_url ? "border-brand" : "border-neutral-200"}`}>
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-bold">{r.user.username || r.user.email || `#${r.user.id}`}</p>
+                  <p className="truncate text-[11px] text-neutral-400">{r.reference_id}</p>
+                </div>
+                <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${badge(r.status)}`}>{r.status}</span>
+              </div>
+              <p className="mt-1.5 text-xs text-neutral-600">
+                <b className="text-ink">Rp{Number(r.amount).toLocaleString("id-ID")}</b> · {r.coins} koin · {r.method === "manual" ? "Manual" : "BorderPay"} · {fmtTime(r.created_at)}
+              </p>
+              {r.proof_url && (
+                <div className="mt-2.5 flex items-center gap-3 rounded-xl bg-neutral-50 p-2">
+                  <button type="button" onClick={() => setPreview(r.proof_url)} className="shrink-0">
+                    <img src={r.proof_url} alt="Bukti transfer" className="h-16 w-16 rounded-lg border border-neutral-200 object-cover" />
+                  </button>
+                  <div className="min-w-0 flex-1 text-xs">
+                    <p className="font-semibold">Bukti transfer</p>
+                    {r.proof_note && <p className="truncate text-neutral-500">{r.proof_note}</p>}
+                    <p className="text-[11px] text-neutral-400">Dikirim {fmtTime(r.proof_uploaded_at)} · ketuk untuk perbesar</p>
+                  </div>
+                </div>
+              )}
+              {r.reject_reason && r.status !== "paid" && (
+                <p className="mt-1.5 text-xs text-red-500">Ditolak: {r.reject_reason}</p>
+              )}
+              {r.status !== "paid" && r.status !== "expired" && (
+                <div className="mt-2.5 flex flex-wrap gap-1.5">
+                  {r.proof_url && (
+                    <Button size="sm" disabled={busy} onClick={() => act(r.id, "confirm", "Konfirmasi & kreditkan koin")}>
+                      <Icon.Check size={14} /> Konfirmasi & kirim koin
+                    </Button>
+                  )}
+                  {r.proof_url && (
+                    <Button size="sm" variant="secondary" disabled={busy} onClick={() => act(r.id, "reject", "Tolak bukti")}>
+                      Tolak bukti
+                    </Button>
+                  )}
+                  <Button size="sm" variant="ghost" className="text-red-500" disabled={busy} onClick={() => act(r.id, "cancel", "Batalkan")}>
+                    Batalkan
+                  </Button>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {preview && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/70 p-4" onClick={() => setPreview(null)}>
+          <img src={preview} alt="Bukti transfer" className="max-h-[88vh] max-w-full rounded-2xl bg-white object-contain" />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Security() {
+  const [cur, setCur] = useState("");
+  const [next, setNext] = useState("");
+  const [rep, setRep] = useState("");
+  const [msg, setMsg] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [logs, setLogs] = useState(null);
+
+  const loadLogs = useCallback(() => {
+    adminApi("/admin/logs").then(setLogs).catch(() => {});
+  }, []);
+  useEffect(() => { loadLogs(); }, [loadLogs]);
+
+  async function submit(e) {
+    e.preventDefault();
+    setMsg("");
+    setErr("");
+    if (next !== rep) return setErr("Konfirmasi password baru tidak sama.");
+    setBusy(true);
+    try {
+      const d = await adminApi("/admin/password", { method: "POST", body: { current_password: cur, new_password: next } });
+      setMsg(d.message);
+      setCur("");
+      setNext("");
+      setRep("");
+      loadLogs();
+    } catch (er) {
+      setErr(er.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-5">
+      <h2 className="text-sm font-bold uppercase tracking-wider text-neutral-400">Keamanan</h2>
+      <form onSubmit={submit} className="rounded-2xl border border-neutral-200 bg-white p-4">
+        <h3 className="text-sm font-bold">Ganti password admin</h3>
+        <p className="mt-1 text-xs text-neutral-400">Minimal 10 karakter, mengandung huruf dan angka. Semua sesi admin lain otomatis keluar.</p>
+        <div className="mt-3 space-y-3">
+          <Field label="Password saat ini">
+            <input type="password" value={cur} onChange={(e) => setCur(e.target.value)} className={inputCls} autoComplete="current-password" />
+          </Field>
+          <Field label="Password baru">
+            <input type="password" value={next} onChange={(e) => setNext(e.target.value)} className={inputCls} autoComplete="new-password" />
+          </Field>
+          <Field label="Ulangi password baru">
+            <input type="password" value={rep} onChange={(e) => setRep(e.target.value)} className={inputCls} autoComplete="new-password" />
+          </Field>
+        </div>
+        {msg && <Banner tone="success" icon={<Icon.Check size={16} />} className="mt-3">{msg}</Banner>}
+        {err && <Banner tone="danger" icon={<Icon.X size={16} />} className="mt-3">{err}</Banner>}
+        <Button type="submit" className="mt-4 w-full" disabled={busy}>{busy ? "Menyimpan…" : "Ganti password"}</Button>
+      </form>
+
+      <section className="rounded-2xl border border-neutral-200 bg-white p-4">
+        <h3 className="text-sm font-bold">Log aktivitas admin</h3>
+        {!logs ? (
+          <PageLoading />
+        ) : (
+          <>
+            <p className="mt-3 text-[11px] font-semibold uppercase tracking-wider text-neutral-400">Login terbaru</p>
+            <ul className="mt-1.5 space-y-1.5">
+              {logs.logins.slice(0, 15).map((l) => (
+                <li key={l.id} className="flex items-center justify-between gap-2 rounded-xl bg-neutral-50 px-3 py-2 text-xs">
+                  <span className="min-w-0 truncate">
+                    <b className={l.action === "login_ok" ? "text-green-600" : "text-red-500"}>{l.action === "login_ok" ? "Berhasil" : "Gagal"}</b>{" "}
+                    · {l.email || "-"} · {l.ip || "-"} {l.detail ? `· ${l.detail}` : ""}
+                  </span>
+                  <span className="shrink-0 text-[11px] text-neutral-400">{fmtTime(l.created_at)}</span>
+                </li>
+              ))}
+            </ul>
+            <p className="mt-4 text-[11px] font-semibold uppercase tracking-wider text-neutral-400">Aksi admin terbaru</p>
+            <ul className="mt-1.5 space-y-1.5">
+              {logs.audit.slice(0, 20).map((a) => (
+                <li key={a.id} className="flex items-center justify-between gap-2 rounded-xl bg-neutral-50 px-3 py-2 text-xs">
+                  <span className="min-w-0 truncate"><b>{a.action}</b>{a.detail ? ` · ${a.detail}` : ""}</span>
+                  <span className="shrink-0 text-[11px] text-neutral-400">{fmtTime(a.created_at)}</span>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </section>
+    </div>
+  );
+}
+
 export default function Admin() {
   const [configured, setConfigured] = useState(null);
   const [authed, setAuthed] = useState(!!getAdminToken());
@@ -417,7 +871,10 @@ export default function Admin() {
     ["dash", "Ringkasan", <Icon.Spark size={17} />],
     ["users", "Pengguna", <Icon.Users size={17} />],
     ["reports", "Laporan", <Icon.Flag size={17} />],
-    ["config", "Konfigurasi", <Icon.Settings size={17} />],
+    ["payments", "Transaksi", <Icon.Gem size={17} />],
+    ["config", "Paket & Fitur", <Icon.Sliders size={17} />],
+    ["payment", "Pembayaran", <Icon.Gift size={17} />],
+    ["security", "Keamanan", <Icon.Lock size={17} />],
   ];
 
   return (
@@ -457,7 +914,10 @@ export default function Admin() {
         {tab === "dash" && <Dashboard />}
         {tab === "users" && <Users />}
         {tab === "reports" && <Reports />}
+        {tab === "payments" && <Payments />}
         {tab === "config" && <Config />}
+        {tab === "payment" && <PaymentConfig />}
+        {tab === "security" && <Security />}
       </main>
     </div>
   );

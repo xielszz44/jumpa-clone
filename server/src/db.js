@@ -155,6 +155,31 @@ CREATE TABLE IF NOT EXISTS app_config (
   value TEXT NOT NULL,
   updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS admin_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  email TEXT,
+  action TEXT NOT NULL,
+  detail TEXT DEFAULT '',
+  ip TEXT DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_admin_log_created ON admin_log(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS admin_audit (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  admin TEXT,
+  action TEXT NOT NULL,
+  target TEXT DEFAULT '',
+  detail TEXT DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit(created_at DESC);
 `);
+
+ensureColumn("payments", "proof_url", "proof_url TEXT");
+ensureColumn("payments", "proof_note", "proof_note TEXT DEFAULT ''");
+ensureColumn("payments", "proof_uploaded_at", "proof_uploaded_at INTEGER DEFAULT 0");
+ensureColumn("payments", "reject_reason", "reject_reason TEXT DEFAULT ''");
 
 export default db;

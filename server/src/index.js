@@ -8,6 +8,8 @@ import { fileURLToPath } from "node:url";
 import { Server } from "socket.io";
 import jwt from "jsonwebtoken";
 import db from "./db.js";
+import bcrypt from "bcryptjs";
+import { registerAdmin } from "./admin.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -40,27 +42,45 @@ const COIN_PACKS = {
 };
 const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
 
-/* ---------- BorderPay payment gateway ---------- */
-const BORDERPAY_API_KEY = process.env.BORDERPAY_API_KEY || "";
-const BORDERPAY_WEBHOOK_TOKEN = process.env.BORDERPAY_WEBHOOK_TOKEN || "";
+/* ---------- BorderPay payment gateway (konfigurasi dari panel admin) ---------- */
 const BORDERPAY_BASE = "https://borderpay.id/api/v1";
-const USD_TO_IDR = Number(process.env.USD_TO_IDR || 16000);
+const DEFAULT_PAYMENT = {
+  gateway: "borderpay",
+  mode: "auto",
+  manual_enabled: false,
+  methods: { qris: true, va: false },
+  usd_to_idr: Number(process.env.USD_TO_IDR || 16000),
+  api_key: process.env.BORDERPAY_API_KEY || "",
+  webhook_token: process.env.BORDERPAY_WEBHOOK_TOKEN || "",
+  manual_note: "",
+};
 
-function borderpayConfigured() {
-  return !!BORDERPAY_API_KEY;
+function getPaymentConfig() {
+  const stored = getConfig("payment");
+  return { ...DEFAULT_PAYMENT, ...(stored || {}) };
+}
+function setPaymentConfig(cfg) {
+  setConfig("payment", cfg);
 }
 
-function rupiahFromUsd(usd) {
-  return Math.max(1000, Math.round(Number(usd || 0) * USD_TO_IDR / 500) * 500);
+function paymentActive() {
+  const p = getPaymentConfig();
+  return p.gateway === "borderpay" && !!p.api_key;
+}
+
+function rupiahFromUsd(usd, rate) {
+  const r = Number(rate || getPaymentConfig().usd_to_idr || 16000);
+  return Math.max(1000, Math.round((Number(usd || 0) * r) / 500) * 500);
 }
 
 async function borderpayCreate({ amount, method = "qris", bank_code, reference_id, return_url, customer_phone }) {
+  const p = getPaymentConfig();
   const body = { amount, method, reference_id, return_url };
   if (bank_code) body.bank_code = bank_code;
   if (customer_phone) body.customer_phone = customer_phone;
   const res = await fetch(`${BORDERPAY_BASE}/payments`, {
     method: "POST",
-    headers: { Authorization: `Bearer ${BORDERPAY_API_KEY}`, "Content-Type": "application/json" },
+    headers: { Authorization: `Bearer ${p.api_key}`, "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
@@ -73,12 +93,22 @@ async function borderpayCreate({ amount, method = "qris", bank_code, reference_i
 }
 
 async function borderpayStatus(referenceId) {
+  const p = getPaymentConfig();
   const res = await fetch(`${BORDERPAY_BASE}/payments/${encodeURIComponent(referenceId)}`, {
-    headers: { Authorization: `Bearer ${BORDERPAY_API_KEY}` },
+    headers: { Authorization: `Bearer ${p.api_key}` },
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) return null;
   return data;
+}
+
+async function borderpayTestKey(key) {
+  const res = await fetch(`${BORDERPAY_BASE}/balance`, {
+    headers: { Authorization: `Bearer ${key}` },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.ok) return { ok: true };
+  return { ok: false, error: data.message || data.error || `HTTP ${res.status}` };
 }
 
 // Kredit koin sekali saja (idempoten) setelah pembayaran lunas.
@@ -115,7 +145,28 @@ function setConfig(key, value) {
 }
 
 const app = express();
-app.use(cors());
+app.disable("x-powered-by");
+/* ---------- header keamanan ---------- */
+app.use((req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("Permissions-Policy", "camera=(self), microphone=(self), geolocation=()");
+  res.setHeader("Content-Security-Policy", [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "font-src 'self' data:",
+    "connect-src 'self' ws: wss:",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "frame-ancestors 'none'",
+    "form-action 'self'",
+  ].join("; "));
+  next();
+});
+app.use(cors({ origin: (origin, cb) => cb(null, !origin || origin === PUBLIC_URL || /^https?:\/\/localhost(:\d+)?$/.test(origin)), credentials: true }));
 app.use(express.json({ limit: "8mb" }));
 
 /* ---------- upload gambar ---------- */
@@ -403,6 +454,7 @@ app.get("/api/config", (_req, res) => {
     google_configured: !!(GOOGLE_CLIENT_ID && GOOGLE_CLIENT_SECRET),
     demo_login: !!cfg.demo_login && ALLOW_DEMO_LOGIN,
     features: { match_call: !!cfg.match_call, filter: !!cfg.filter, photo: !!cfg.photo, image_chat: !!cfg.image_chat },
+    payment_methods: (() => { const p = getPaymentConfig(); return p.gateway === "borderpay" && p.api_key ? p.methods : { qris: true, va: false }; })(),
     app,
   });
 });
@@ -607,12 +659,43 @@ app.post("/api/vip/coins/buy", auth, async (req, res) => {
   const packs = getConfig("coin_packs") || DEFAULT_CONFIG.coin_packs;
   const pack = packs.find((p) => p.id === String(req.body?.pack || ""));
   if (!pack) return res.status(400).json({ error: "Paket koin tidak ditemukan." });
-  const amount = pack.price_idr || rupiahFromUsd(pack.price_usd);
-  if (!borderpayConfigured()) {
+  const pay = getPaymentConfig();
+  const amount = pack.price_idr || rupiahFromUsd(pack.price_usd, pay.usd_to_idr);
+  const reference = `COIN-${req.user.id}-${pack.id}-${Date.now()}`;
+
+  /* Mode manual: buat tagihan menunggu konfirmasi admin */
+  const isManual = pay.gateway === "manual" || pay.mode === "manual" || (pay.manual_enabled && !pay.api_key);
+  if (isManual) {
+    db.prepare(
+      "INSERT INTO payments (reference_id, user_id, kind, pack_id, coins, amount, status, method, created_at) VALUES (?, ?, 'coins', ?, ?, ?, 'pending', 'manual', ?)"
+    ).run(reference, req.user.id, pack.id, pack.coins, amount, Date.now());
+    return res.json({
+      ok: true,
+      payment: {
+        reference_id: reference,
+        amount,
+        customer_pays: amount,
+        status: "pending",
+        method: "manual",
+        manual: true,
+        manual_note: pay.manual_note || "",
+        manual_qris_image: pay.manual_qris_image || "",
+        manual_dana: pay.manual_dana || "",
+        manual_merchant: pay.manual_merchant || "",
+        expires_at: null,
+      },
+    });
+  }
+
+  /* Mode otomatis: BorderPay */
+  if (!paymentActive()) {
     return res.status(503).json({ error: "Payment gateway belum dikonfigurasi. Hubungi admin.", code: "payment_not_configured" });
   }
-  const reference = `COIN-${req.user.id}-${pack.id}-${Date.now()}`;
-  const method = req.body?.method === "va" ? "va" : "qris";
+  const wantVa = req.body?.method === "va";
+  const method = wantVa && pay.methods.va ? "va" : pay.methods.qris ? "qris" : pay.methods.va ? "va" : "qris";
+  if (method === "va" && amount < 10000) {
+    return res.status(400).json({ error: "Minimal Rp10.000 untuk pembayaran Virtual Account.", code: "amount_below_min" });
+  }
   try {
     const data = await borderpayCreate({
       amount,
@@ -648,7 +731,7 @@ app.get("/api/payments/:ref", auth, async (req, res) => {
   const ref = String(req.params.ref || "");
   const row = db.prepare("SELECT * FROM payments WHERE reference_id = ? AND user_id = ?").get(ref, req.user.id);
   if (!row) return res.status(404).json({ error: "Pembayaran tidak ditemukan." });
-  if (row.status === "pending" && borderpayConfigured()) {
+  if (row.status === "pending" && row.method !== "manual" && paymentActive()) {
     try {
       const st = await borderpayStatus(ref);
       if (st && st.status === "paid") {
@@ -667,6 +750,15 @@ app.get("/api/payments/:ref", auth, async (req, res) => {
       pack_id: fresh.pack_id,
       amount: fresh.amount,
       method: fresh.method,
+      manual: fresh.method === "manual",
+      manual_note: fresh.method === "manual" ? getPaymentConfig().manual_note || "" : "",
+      manual_qris_image: fresh.method === "manual" ? getPaymentConfig().manual_qris_image || "" : "",
+      manual_dana: fresh.method === "manual" ? getPaymentConfig().manual_dana || "" : "",
+      manual_merchant: fresh.method === "manual" ? getPaymentConfig().manual_merchant || "" : "",
+      proof_url: fresh.proof_url || "",
+      proof_note: fresh.proof_note || "",
+      proof_uploaded_at: fresh.proof_uploaded_at || 0,
+      reject_reason: fresh.reject_reason || "",
       pay_url: fresh.pay_url,
       qr_string: fresh.qr_string,
       expires_at: fresh.expires_at,
@@ -676,9 +768,28 @@ app.get("/api/payments/:ref", auth, async (req, res) => {
   });
 });
 
+// Pengguna mengunggah bukti transfer untuk pembayaran manual.
+app.post("/api/payments/:ref/proof", auth, (req, res) => {
+  const ref = String(req.params.ref || "");
+  const row = db.prepare("SELECT * FROM payments WHERE reference_id = ? AND user_id = ?").get(ref, req.user.id);
+  if (!row) return res.status(404).json({ error: "Pembayaran tidak ditemukan." });
+  if (row.method !== "manual") return res.status(400).json({ error: "Pembayaran ini bukan mode manual.", code: "not_manual" });
+  if (row.status === "paid") return res.status(409).json({ error: "Pembayaran sudah lunas." });
+  if (row.status === "expired") return res.status(409).json({ error: "Pembayaran sudah dibatalkan. Buat pembayaran baru." });
+  const saved = saveDataUrl(req.body?.image);
+  if (saved.error) return res.status(400).json({ error: saved.error });
+  const note = clean(req.body?.note || "").slice(0, 200);
+  db.prepare("UPDATE payments SET proof_url = ?, proof_note = ?, proof_uploaded_at = ?, reject_reason = '' WHERE id = ?").run(
+    saved.url, note, Date.now(), row.id
+  );
+  res.json({ ok: true, proof_url: saved.url, proof_note: note });
+});
+
 app.post("/api/payments/webhook/borderpay", (req, res) => {
-  if (!BORDERPAY_WEBHOOK_TOKEN) return res.status(503).end();
-  if (req.headers["x-borderpay-token"] !== BORDERPAY_WEBHOOK_TOKEN) return res.status(401).end();
+  const pay = getPaymentConfig();
+  const token = pay.webhook_token || "";
+  if (!token) return res.status(503).end();
+  if (req.headers["x-borderpay-token"] !== token) return res.status(401).end();
   const payload = req.body || {};
   const event = req.headers["x-borderpay-event"] || payload.event;
   const mode = req.headers["x-borderpay-mode"] || payload.mode;
@@ -870,248 +981,6 @@ app.post("/api/pairs/:id/block", auth, (req, res) => {
   res.json({ ok: true, pair: pairView(ended, req.user.id) });
 });
 
-
-/* ================= PANEL ADMIN ================= */
-const ADMIN_JWT_SECRET = `${JWT_SECRET}:admin`;
-
-function signAdmin() {
-  return jwt.sign({ admin: true }, ADMIN_JWT_SECRET, { expiresIn: "12h" });
-}
-
-function adminAuth(req, res, next) {
-  const h = req.headers.authorization || "";
-  const token = h.startsWith("Bearer ") ? h.slice(7) : null;
-  if (!token) return res.status(401).json({ error: "no token" });
-  try {
-    const p = jwt.verify(token, ADMIN_JWT_SECRET);
-    if (!p.admin) throw new Error("not admin");
-    req.admin = p;
-    next();
-  } catch {
-    return res.status(401).json({ error: "invalid token" });
-  }
-}
-
-function adminConfigured() {
-  return !!(ADMIN_EMAIL && ADMIN_PASSWORD);
-}
-
-app.get("/api/admin/status", (_req, res) => {
-  res.json({ configured: adminConfigured() });
-});
-
-app.post("/api/admin/login", (req, res) => {
-  if (!adminConfigured()) {
-    return res.status(503).json({ error: "Panel admin belum dikonfigurasi. Set ADMIN_EMAIL dan ADMIN_PASSWORD di environment server." });
-  }
-  const email = String(req.body?.email || "").trim().toLowerCase();
-  const password = String(req.body?.password || "");
-  if (email !== ADMIN_EMAIL || password !== ADMIN_PASSWORD) {
-    return res.status(401).json({ error: "Email atau password admin salah." });
-  }
-  res.json({ ok: true, token: signAdmin(), email: ADMIN_EMAIL });
-});
-
-app.get("/api/admin/dashboard", adminAuth, (_req, res) => {
-  const now = Date.now();
-  const day = 24 * 3600 * 1000;
-  const one = (sql, ...args) => db.prepare(sql).get(...args);
-  const count = (sql, ...args) => one(sql, ...args).c || 0;
-  res.json({
-    users: {
-      total: count("SELECT COUNT(*) c FROM users"),
-      today: count("SELECT COUNT(*) c FROM users WHERE created_at > ?", now - day),
-      vip: count("SELECT COUNT(*) c FROM users WHERE vip_until > ?", now),
-      banned: count("SELECT COUNT(*) c FROM users WHERE banned_until > ?", now),
-      online: onlineUsers.size,
-    },
-    chats: {
-      active_pairs: count("SELECT COUNT(*) c FROM pairs WHERE status = 'active'"),
-      today_pairs: count("SELECT COUNT(*) c FROM pairs WHERE started_at > ?", now - day),
-      messages_today: count("SELECT COUNT(*) c FROM messages WHERE created_at > ?", now - day),
-      friend_messages_today: count("SELECT COUNT(*) c FROM friend_messages WHERE created_at > ?", now - day),
-      waiting: waitingUsers.size,
-    },
-    economy: {
-      coins_in_circulation: one("SELECT COALESCE(SUM(coins), 0) c FROM users").c || 0,
-      topup_today: one("SELECT COALESCE(SUM(amount), 0) c FROM coin_transactions WHERE kind = 'topup' AND created_at > ?", now - day).c || 0,
-      vip_purchases_today: count("SELECT COUNT(*) c FROM coin_transactions WHERE kind = 'vip' AND created_at > ?", now - day),
-    },
-    reports: {
-      total: count("SELECT COUNT(*) c FROM reports"),
-      today: count("SELECT COUNT(*) c FROM reports WHERE created_at > ?", now - day),
-    },
-  });
-});
-
-app.get("/api/admin/users", adminAuth, (req, res) => {
-  const q = String(req.query.q || "").trim().toLowerCase();
-  const limit = Math.min(100, Number(req.query.limit || 50));
-  let rows;
-  if (q) {
-    const like = `%${q}%`;
-    rows = db
-      .prepare(
-        `SELECT * FROM users WHERE LOWER(COALESCE(email, '')) LIKE ? OR LOWER(COALESCE(username, '')) LIKE ? OR LOWER(COALESCE(display_name, '')) LIKE ? OR CAST(id AS TEXT) = ? ORDER BY id DESC LIMIT ?`
-      )
-      .all(like, like, like, q, limit);
-  } else {
-    rows = db.prepare("SELECT * FROM users ORDER BY id DESC LIMIT ?").all(limit);
-  }
-  const now = Date.now();
-  res.json({
-    users: rows.map((u) => ({
-      id: u.id,
-      email: u.email,
-      username: u.username,
-      display_name: u.display_name || "",
-      gender: u.gender,
-      age: calcAge(u.birth_date),
-      coins: u.coins || 0,
-      vip: (u.vip_until || 0) > now,
-      vip_until: (u.vip_until || 0) > now ? u.vip_until : null,
-      banned_until: (u.banned_until || 0) > now ? u.banned_until : null,
-      ban_reason: u.ban_reason || "",
-      created_at: u.created_at,
-    })),
-  });
-});
-
-app.patch("/api/admin/users/:id", adminAuth, (req, res) => {
-  const id = Number(req.params.id);
-  const u = userById(id);
-  if (!u) return res.status(404).json({ error: "Pengguna tidak ditemukan." });
-  const { coins_delta, coins_set, vip_days, vip_clear, ban_days, ban_clear, ban_reason } = req.body || {};
-  if (coins_set !== undefined) {
-    const v = Math.max(0, Math.floor(Number(coins_set) || 0));
-    db.prepare("UPDATE users SET coins = ? WHERE id = ?").run(v, id);
-  }
-  if (coins_delta !== undefined) {
-    const d = Math.floor(Number(coins_delta) || 0);
-    if (d) addCoins(id, d, "admin", "Penyesuaian oleh admin");
-  }
-  if (vip_days !== undefined) {
-    const days = Math.max(0, Number(vip_days) || 0);
-    if (days === 0) db.prepare("UPDATE users SET vip_until = 0 WHERE id = ?").run(id);
-    else {
-      const base = Math.max(u.vip_until || 0, Date.now());
-      db.prepare("UPDATE users SET vip_until = ? WHERE id = ?").run(base + days * 24 * 3600 * 1000, id);
-    }
-  }
-  if (vip_clear) db.prepare("UPDATE users SET vip_until = 0 WHERE id = ?").run(id);
-  if (ban_clear) db.prepare("UPDATE users SET banned_until = 0, ban_reason = '' WHERE id = ?").run(id);
-  if (ban_days !== undefined && Number(ban_days) > 0) {
-    const days = Math.min(3650, Number(ban_days));
-    db.prepare("UPDATE users SET banned_until = ?, ban_reason = ? WHERE id = ?").run(Date.now() + days * 24 * 3600 * 1000, clean(ban_reason || "").slice(0, 200), id);
-  }
-  const fresh = userById(id);
-  const now = Date.now();
-  res.json({
-    ok: true,
-    user: {
-      id: fresh.id,
-      coins: fresh.coins || 0,
-      vip: (fresh.vip_until || 0) > now,
-      vip_until: (fresh.vip_until || 0) > now ? fresh.vip_until : null,
-      banned_until: (fresh.banned_until || 0) > now ? fresh.banned_until : null,
-      ban_reason: fresh.ban_reason || "",
-    },
-  });
-});
-
-app.delete("/api/admin/users/:id", adminAuth, (req, res) => {
-  const id = Number(req.params.id);
-  const u = userById(id);
-  if (!u) return res.status(404).json({ error: "Pengguna tidak ditemukan." });
-  db.prepare("DELETE FROM friends WHERE user_id = ? OR friend_id = ?").run(id, id);
-  db.prepare("DELETE FROM friend_messages WHERE user_a = ? OR user_b = ?").run(id, id);
-  db.prepare("DELETE FROM blocks WHERE blocker_id = ? OR blocked_id = ?").run(id, id);
-  db.prepare("DELETE FROM messages WHERE pair_id IN (SELECT id FROM pairs WHERE user_a = ? OR user_b = ?)").run(id, id);
-  db.prepare("DELETE FROM pairs WHERE user_a = ? OR user_b = ?").run(id, id);
-  db.prepare("DELETE FROM coin_transactions WHERE user_id = ?").run(id);
-  db.prepare("DELETE FROM users WHERE id = ?").run(id);
-  res.json({ ok: true });
-});
-
-app.get("/api/admin/reports", adminAuth, (req, res) => {
-  const rows = db
-    .prepare(
-      `SELECT r.*, ru.username AS reporter_username, ru.email AS reporter_email, tu.username AS reported_username, tu.email AS reported_email
-       FROM reports r LEFT JOIN users ru ON ru.id = r.reporter_id LEFT JOIN users tu ON tu.id = r.reported_id
-       ORDER BY r.id DESC LIMIT 100`
-    )
-    .all();
-  res.json({
-    reports: rows.map((r) => ({
-      id: r.id,
-      reporter: { id: r.reporter_id, username: r.reporter_username, email: r.reporter_email },
-      reported: { id: r.reported_id, username: r.reported_username, email: r.reported_email },
-      pair_id: r.pair_id,
-      reason: r.reason || "",
-      created_at: r.created_at,
-    })),
-  });
-});
-
-app.delete("/api/admin/reports/:id", adminAuth, (req, res) => {
-  db.prepare("DELETE FROM reports WHERE id = ?").run(Number(req.params.id));
-  res.json({ ok: true });
-});
-
-app.get("/api/admin/config", adminAuth, (_req, res) => {
-  res.json({
-    vip_plans: getConfig("vip_plans") || DEFAULT_CONFIG.vip_plans,
-    coin_packs: getConfig("coin_packs") || DEFAULT_CONFIG.coin_packs,
-    checkin_reward: getConfig("checkin_reward") || DEFAULT_CONFIG.checkin_reward,
-    features: getConfig("features") || DEFAULT_CONFIG.features,
-    app: getConfig("app") || DEFAULT_CONFIG.app,
-    payment: { borderpay_configured: borderpayConfigured(), webhook_configured: !!BORDERPAY_WEBHOOK_TOKEN, usd_to_idr: USD_TO_IDR },
-    defaults: DEFAULT_CONFIG,
-  });
-});
-
-app.put("/api/admin/config", adminAuth, (req, res) => {
-  const b = req.body || {};
-  if (b.vip_plans && typeof b.vip_plans === "object") {
-    const plans = {};
-    for (const [id, p] of Object.entries(b.vip_plans)) {
-      if (!DEFAULT_CONFIG.vip_plans[id]) continue;
-      plans[id] = {
-        id,
-        label: clean(p.label || DEFAULT_CONFIG.vip_plans[id].label).slice(0, 30),
-        days: Math.max(1, Math.min(365, Number(p.days) || DEFAULT_CONFIG.vip_plans[id].days)),
-        price: Math.max(0, Math.floor(Number(p.price) || 0)),
-        price_usd: Math.max(0, Number(p.price_usd) || 0),
-      };
-    }
-    if (Object.keys(plans).length) setConfig("vip_plans", plans);
-  }
-  if (Array.isArray(b.coin_packs)) {
-    const packs = b.coin_packs
-      .filter((p) => p && p.id)
-      .map((p) => ({ id: String(p.id).slice(0, 20), coins: Math.max(1, Math.floor(Number(p.coins) || 0)), price_usd: Math.max(0, Number(p.price_usd) || 0) }));
-    if (packs.length) setConfig("coin_packs", packs);
-  }
-  if (b.checkin_reward !== undefined) {
-    setConfig("checkin_reward", Math.max(0, Math.floor(Number(b.checkin_reward) || 0)));
-  }
-  if (b.features && typeof b.features === "object") {
-    const cur = getConfig("features") || DEFAULT_CONFIG.features;
-    const next = { ...cur };
-    for (const k of ["match_call", "filter", "photo", "image_chat", "demo_login"]) {
-      if (b.features[k] !== undefined) next[k] = !!b.features[k];
-    }
-    setConfig("features", next);
-  }
-  if (b.app && typeof b.app === "object") {
-    const cur = getConfig("app") || DEFAULT_CONFIG.app;
-    setConfig("app", {
-      name: clean(b.app.name ?? cur.name).slice(0, 40) || cur.name,
-      tagline: clean(b.app.tagline ?? cur.tagline).slice(0, 120),
-    });
-  }
-  res.json({ ok: true });
-});
 
 app.get("/api/blocks", auth, (req, res) => {
   const rows = db.prepare("SELECT blocked_id, created_at FROM blocks WHERE blocker_id = ? ORDER BY created_at DESC").all(req.user.id);
@@ -1434,6 +1303,16 @@ setInterval(() => {
   emitPresence();
 }, 60_000);
 
+/* ================= PANEL ADMIN ================= */
+const adminApi = registerAdmin({
+  app, db, jwt, bcrypt, JWT_SECRET, PUBLIC_URL,
+  getConfig, setConfig, DEFAULT_CONFIG,
+  getPaymentConfig, setPaymentConfig,
+  borderpayTestKey, borderpayStatus, creditPayment,
+  addCoins, userById, publicMe, calcAge, clean,
+  onlineUsers, waitingUsers, isVip, saveDataUrl,
+});
+
 server.listen(PORT, () => console.log(`NgobrolYuk server running on http://localhost:${PORT}`));
 
 /* ---------- serve client build (production) ---------- */
@@ -1445,3 +1324,4 @@ if (fs.existsSync(CLIENT_DIST)) {
     res.sendFile(path.join(CLIENT_DIST, "index.html"));
   });
 }
+

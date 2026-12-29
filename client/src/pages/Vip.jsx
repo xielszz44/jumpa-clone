@@ -55,7 +55,7 @@ export default function Vip() {
     setError("");
     setOk("");
     try {
-      const d = await api("/vip/coins/buy", { method: "POST", body: { pack } });
+      const d = await api("/vip/coins/buy", { method: "POST", body: { pack: pack.id } });
       navigate(`/bayar/${encodeURIComponent(d.payment.reference_id)}`, { state: { payment: d.payment, pack } });
     } catch (err) {
       setError(err.message);
@@ -205,7 +205,7 @@ export default function Vip() {
               <button
                 key={pack.id}
                 disabled={busy === "topup"}
-                onClick={() => topup(pack.id)}
+                onClick={() => topup(pack)}
                 className="flex flex-col items-center gap-1 rounded-2xl border border-neutral-200 bg-white p-3.5 text-center transition hover:border-brand-300 hover:bg-brand-50 active:scale-[0.98] disabled:opacity-60"
               >
                 <span className="grid h-9 w-9 place-items-center rounded-full bg-amber-100 text-amber-600">
