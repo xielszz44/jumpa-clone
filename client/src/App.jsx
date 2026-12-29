@@ -1,5 +1,6 @@
 import { Navigate, Route, Routes } from "react-router-dom";
 import { useAuth } from "./lib/auth.jsx";
+import { CallProvider } from "./lib/callContext.jsx";
 import Layout from "./components/Layout.jsx";
 import Landing from "./pages/Landing.jsx";
 import Auth from "./pages/Auth.jsx";
@@ -52,7 +53,9 @@ export default function App() {
         element={
           <Protected>
             <Onboarded>
-              <Layout />
+              <CallProvider>
+                <Layout />
+              </CallProvider>
             </Onboarded>
           </Protected>
         }

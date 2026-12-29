@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../lib/api.js";
 import { connectSocket } from "../lib/socket.js";
+import { useFriendCall } from "../lib/callContext.jsx";
 import { Icon } from "../components/Icons.jsx";
 import { Avatar, Button, EmptyState, PageHeader, PageLoading } from "../components/ui.jsx";
 
@@ -22,6 +23,7 @@ function lastText(m) {
 
 export default function Friends() {
   const [friends, setFriends] = useState(null);
+  const call = useFriendCall();
 
   useEffect(() => {
     const load = () => api("/friends").then((d) => setFriends(d.friends)).catch(() => {});
@@ -101,6 +103,14 @@ export default function Friends() {
                       <span className="shrink-0 self-start pt-1 text-[11px] text-neutral-400">{fmtTime(f.last_message.created_at)}</span>
                     )}
                   </Link>
+                  <button
+                    onClick={() => call?.start(f.user_id, p)}
+                    className="grid h-10 w-10 shrink-0 place-items-center rounded-xl text-neutral-400 transition hover:bg-green-50 hover:text-green-600"
+                    aria-label={`Panggil ${name}`}
+                    title="Panggilan suara (tanpa VIP)"
+                  >
+                    <Icon.Phone size={18} />
+                  </button>
                   <Link
                     to={`/teman/${f.user_id}/profil`}
                     className="grid h-10 w-10 shrink-0 place-items-center rounded-xl text-neutral-400 transition hover:bg-neutral-100 hover:text-brand"

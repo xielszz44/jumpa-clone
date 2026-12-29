@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../lib/api.js";
+import { useFriendCall } from "../lib/callContext.jsx";
 import { Icon } from "../components/Icons.jsx";
 import { Avatar, Banner, Button, Field, PageLoading, Sheet, inputCls } from "../components/ui.jsx";
 
@@ -10,6 +11,7 @@ const fmtDate = (ts) =>
 export default function FriendProfile() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const call = useFriendCall();
   const [friend, setFriend] = useState(null);
   const [error, setError] = useState("");
   const [msg, setMsg] = useState("");
@@ -130,6 +132,9 @@ export default function FriendProfile() {
           <Link to={`/teman/${id}`} className="block">
             <Button size="lg" className="w-full"><Icon.Chat size={17} /> Buka chat</Button>
           </Link>
+          <Button size="lg" variant="secondary" className="w-full" onClick={() => call?.start(id, friend)}>
+            <Icon.Phone size={17} /> Panggilan suara
+          </Button>
           <Button size="lg" variant="secondary" className="w-full" onClick={() => setSheet("report")}>
             <Icon.Flag size={17} /> Laporkan teman ini
           </Button>

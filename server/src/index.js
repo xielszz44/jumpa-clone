@@ -1246,6 +1246,27 @@ io.on("connection", (socket) => {
 
   socket.emit("presence", { online: onlineUsers.size, chatting: activeChatCount() });
   socket.emit("anon:state", anonStateFor(uid));
+  // kirim ulang panggilan teman yang masih berlangsung (mis. setelah reload / koneksi sempat putus)
+  for (const [call_id, c] of friendCalls) {
+    if (c.to === uid && !c.started) {
+      const caller = userById(c.from);
+      socket.emit("friend:call-incoming", {
+        call_id,
+        from: c.from,
+        name: caller?.display_name || caller?.username || `Pengguna #${c.from}`,
+        photo: caller?.photo || null,
+      });
+    } else if (c.from === uid) {
+      socket.emit("friend:calling", { call_id, friend_id: c.to });
+    }
+    if ((c.a === uid || c.b === uid) && c.started) {
+      socket.emit("friend:call-started", {
+        call_id,
+        friend_id: uid === c.a ? c.b : c.a,
+        initiator: c.from === uid,
+      });
+    }
+  }
   // gabungkan socket ke room pair aktif (supaya tetap menerima pesan setelah reload)
   const activePair = db.prepare("SELECT id FROM pairs WHERE (user_a = ? OR user_b = ?) AND status = 'active' ORDER BY id DESC LIMIT 1").get(uid, uid);
   if (activePair) socket.join(`pair:${activePair.id}`);
@@ -1357,18 +1378,25 @@ io.on("connection", (socket) => {
   socket.on("friend:call", ({ friend_id }) => {
     const fid = Number(friend_id);
     if (!isFriend(uid, fid) || isBlocked(uid, fid)) return;
-    if (socketsOf(fid).length === 0) {
-      return socket.emit("friend:call-error", { message: "Teman sedang offline." });
-    }
     const found = findFriendCall(uid, fid);
     if (found) {
-      if (found.from === uid) return;
+      if (found.from === fid && found.to === uid && !found.started) {
+        // teman sedang memanggil kita -> menelepon balik berarti menerima
+        clearTimeout(found.timer);
+        found.started = true;
+        socketsOf(found.from).forEach((s) => s.emit("friend:call-started", { call_id: found.call_id, friend_id: uid, initiator: true }));
+        socketsOf(found.to).forEach((s) => s.emit("friend:call-started", { call_id: found.call_id, friend_id: fid, initiator: false }));
+        return;
+      }
+      if (found.from === uid) {
+        return socketsOf(uid).forEach((s) => s.emit("friend:calling", { call_id: found.call_id, friend_id: fid }));
+      }
       return socket.emit("friend:call-error", { message: "Teman sedang dalam panggilan lain." });
     }
     const caller = userById(uid);
     const call_id = crypto.randomUUID();
-    const timer = setTimeout(() => endFriendCall(call_id, "missed"), 45_000);
-    friendCalls.set(call_id, { a: uid, b: fid, from: uid, to: fid, started_at: Date.now(), timer });
+    const timer = setTimeout(() => endFriendCall(call_id, "missed"), 60_000);
+    friendCalls.set(call_id, { a: uid, b: fid, from: uid, to: fid, started_at: Date.now(), started: false, timer });
     socketsOf(fid).forEach((s) => s.emit("friend:call-incoming", {
       call_id,
       from: uid,
@@ -1383,6 +1411,7 @@ io.on("connection", (socket) => {
     if (!c || c.to !== uid) return;
     if (!accept) return endFriendCall(call_id, "declined");
     clearTimeout(c.timer);
+    c.started = true;
     socketsOf(c.from).forEach((s) => s.emit("friend:call-started", { call_id, friend_id: c.to, initiator: true }));
     socketsOf(c.to).forEach((s) => s.emit("friend:call-started", { call_id, friend_id: c.from, initiator: false }));
   });

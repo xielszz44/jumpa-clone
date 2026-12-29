@@ -1,8 +1,16 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
-import { connectSocket } from "../lib/socket.js";
-import { CallEngine } from "../lib/call.js";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { api } from "./api.js";
+import { connectSocket } from "./socket.js";
+import { CallEngine } from "./call.js";
 import { Icon } from "../components/Icons.jsx";
 import { Avatar, Banner, Spinner } from "../components/ui.jsx";
+
+const CallCtx = createContext(null);
+
+export function useFriendCall() {
+  return useContext(CallCtx);
+}
 
 function fmtDur(sec) {
   const m = Math.floor(sec / 60);
@@ -10,9 +18,12 @@ function fmtDur(sec) {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-const FriendCall = forwardRef(function FriendCall({ friendId, profile }, ref) {
+const DEFAULT_TITLE = document.title;
+
+export function CallProvider({ children }) {
+  const navigate = useNavigate();
   const [phase, setPhase] = useState("idle"); // idle | incoming | ringing | calling | connected
-  const [caller, setCaller] = useState(null);
+  const [peer, setPeer] = useState(null); // { id, name, photo, gender }
   const [seconds, setSeconds] = useState(0);
   const [muted, setMuted] = useState(false);
   const [audioBlocked, setAudioBlocked] = useState(false);
@@ -24,33 +35,144 @@ const FriendCall = forwardRef(function FriendCall({ friendId, profile }, ref) {
   const socketRef = useRef(null);
   const callIdRef = useRef(null);
   const phaseRef = useRef("idle");
+  const ringCtxRef = useRef(null);
+  const ringTimerRef = useRef(null);
+  const vibrateTimerRef = useRef(null);
+  const noticeTimerRef = useRef(null);
   phaseRef.current = phase;
+  const answerRef = useRef(null);
 
-  const name = profile?.display_name || profile?.username || "Teman";
+  const showNotice = useCallback((text) => {
+    setNotice(text);
+    clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = setTimeout(() => setNotice(""), 3500);
+  }, []);
 
-  function endCall() {
+  const stopRing = useCallback(() => {
+    clearInterval(ringTimerRef.current);
+    clearInterval(vibrateTimerRef.current);
+    ringTimerRef.current = null;
+    vibrateTimerRef.current = null;
+    if (ringCtxRef.current) {
+      ringCtxRef.current.close().catch(() => {});
+      ringCtxRef.current = null;
+    }
+    document.title = DEFAULT_TITLE;
+    if (navigator.vibrate) navigator.vibrate(0);
+  }, []);
+
+  const startRing = useCallback((name) => {
+    stopRing();
+    document.title = `📞 Panggilan dari ${name} · NgobrolYuk`;
+    if (navigator.vibrate) {
+      navigator.vibrate([250, 180, 250]);
+      vibrateTimerRef.current = setInterval(() => navigator.vibrate([250, 180, 250]), 1800);
+    }
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      const ctx = new Ctx();
+      ringCtxRef.current = ctx;
+      ctx.resume().catch(() => {});
+      const beep = () => {
+        if (ringCtxRef.current !== ctx) return;
+        const t = ctx.currentTime;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(660, t);
+        osc.frequency.setValueAtTime(880, t + 0.16);
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.exponentialRampToValueAtTime(0.12, t + 0.03);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.4);
+        osc.connect(gain).connect(ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.42);
+      };
+      beep();
+      ringTimerRef.current = setInterval(beep, 1600);
+    } catch {
+      /* audio tidak tersedia, overlay tetap tampil */
+    }
+    try {
+      if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+        const n = new Notification(`Panggilan dari ${name}`, {
+          body: "Temanmu menghubungimu via suara di NgobrolYuk",
+          tag: "ngobrolyuk-friend-call",
+          requireInteraction: true,
+        });
+        n.onclick = () => {
+          window.focus();
+          n.close();
+        };
+      }
+    } catch {
+      /* notifikasi browser tidak didukung */
+    }
+  }, [stopRing]);
+
+  const endCall = useCallback((reason) => {
     const cid = callIdRef.current;
     if (cid) socketRef.current?.emit("friend:call-end", { call_id: cid });
+    stopRing();
     engineRef.current?.close();
     callIdRef.current = null;
+    setPeer(null);
     setSeconds(0);
     setMuted(false);
     setAudioBlocked(false);
-    setPhase("idle");
-  }
-
-  function start() {
-    if (phaseRef.current !== "idle") return;
-    setNotice("");
     setError("");
+    setPhase("idle");
+    if (reason) {
+      if (reason === "declined") showNotice("Panggilan ditolak.");
+      else if (reason === "missed") showNotice("Panggilan tidak dijawab.");
+      else if (reason === "removed") showNotice("Pertemanan telah dihapus.");
+      else if (reason === "disconnected") showNotice("Panggilan terputus.");
+      else if (reason !== "ended") showNotice("Panggilan selesai.");
+    }
+  }, [showNotice, stopRing]);
+
+  const start = useCallback((friendId, info) => {
+    if (phaseRef.current === "incoming" && Number(peer?.id) === Number(friendId)) {
+      answerRef.current?.(true);
+      return;
+    }
+    if (phaseRef.current !== "idle") return;
+    if (typeof Notification !== "undefined" && Notification.permission === "default") {
+      Notification.requestPermission().catch(() => {});
+    }
+    const fid = Number(friendId);
+    setPeer(info ? { ...info, id: fid } : { id: fid, name: "Teman" });
+    setError("");
+    setNotice("");
     setMuted(false);
     setPhase("ringing");
     const s = connectSocket();
     socketRef.current = s;
-    s.emit("friend:call", { friend_id: Number(friendId) });
-  }
+    s.emit("friend:call", { friend_id: fid });
+    if (!info) {
+      api(`/friends/${fid}`).then((d) => {
+        if (phaseRef.current !== "idle") setPeer((p) => ({ ...p, ...d.friend, id: fid }));
+      }).catch(() => {});
+    }
+  }, [peer]);
 
-  useImperativeHandle(ref, () => ({ start }), [friendId]);
+  const answer = useCallback((accept) => {
+    const cid = callIdRef.current;
+    if (!cid) return;
+    stopRing();
+    socketRef.current?.emit("friend:call-answer", { call_id: cid, accept });
+    if (!accept) {
+      engineRef.current?.close();
+      callIdRef.current = null;
+      setPeer(null);
+      setPhase("idle");
+      return;
+    }
+    setError("");
+    setPhase("calling");
+  }, [stopRing]);
+  answerRef.current = answer;
 
   useEffect(() => {
     const s = connectSocket();
@@ -66,22 +188,24 @@ const FriendCall = forwardRef(function FriendCall({ friendId, profile }, ref) {
     });
 
     const onIncoming = (d) => {
-      if (Number(d.from) !== Number(friendId)) return;
       if (phaseRef.current !== "idle") {
         s.emit("friend:call-end", { call_id: d.call_id });
         return;
       }
       callIdRef.current = d.call_id;
-      setCaller({ name: d.name, photo: d.photo });
+      setPeer({ id: d.from, name: d.name || "Teman", photo: d.photo || null });
       setError("");
       setNotice("");
       setMuted(false);
       setPhase("incoming");
+      startRing(d.name || "Teman");
     };
     const onCalling = (d) => {
-      if (Number(d.friend_id) !== Number(friendId)) return;
-      callIdRef.current = d.call_id;
-      setPhase("ringing");
+      if (phaseRef.current === "idle") {
+        callIdRef.current = d.call_id;
+        setPeer((p) => ({ ...p, id: d.friend_id }));
+        setPhase("ringing");
+      }
     };
     const onCallError = (d) => {
       setError(d.message || "Tidak bisa memulai panggilan.");
@@ -89,6 +213,11 @@ const FriendCall = forwardRef(function FriendCall({ friendId, profile }, ref) {
     };
     const onStarted = (d) => {
       if (d.call_id !== callIdRef.current) return;
+      stopRing();
+      if (phaseRef.current === "connected") {
+        engineRef.current?.resumeAudio();
+        return;
+      }
       setPhase("calling");
       setError("");
       if (d.initiator) engineRef.current?.createOffer().catch((e) => setError(e.message));
@@ -100,17 +229,12 @@ const FriendCall = forwardRef(function FriendCall({ friendId, profile }, ref) {
     };
     const onEnded = (d) => {
       if (callIdRef.current && d.call_id !== callIdRef.current) return;
-      engineRef.current?.close();
-      callIdRef.current = null;
-      setSeconds(0);
-      setMuted(false);
-      setAudioBlocked(false);
-      setCaller(null);
-      setPhase("idle");
-      if (d.reason === "declined") setNotice("Panggilan ditolak.");
-      else if (d.reason === "missed") setNotice("Panggilan tidak dijawab.");
-      else if (d.reason === "removed") setNotice("Pertemanan telah dihapus.");
-      else if (d.reason === "disconnected") setNotice("Panggilan terputus.");
+      endCall(d.reason || "ended");
+    };
+    const onVisibility = () => {
+      if (document.hidden) return;
+      connectSocket();
+      if (phaseRef.current === "connected") engineRef.current?.resumeAudio();
     };
 
     s.on("friend:call-incoming", onIncoming);
@@ -119,6 +243,7 @@ const FriendCall = forwardRef(function FriendCall({ friendId, profile }, ref) {
     s.on("friend:call-started", onStarted);
     s.on("friend:call-signal", onSignal);
     s.on("friend:call-ended", onEnded);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       s.off("friend:call-incoming", onIncoming);
       s.off("friend:calling", onCalling);
@@ -126,10 +251,13 @@ const FriendCall = forwardRef(function FriendCall({ friendId, profile }, ref) {
       s.off("friend:call-started", onStarted);
       s.off("friend:call-signal", onSignal);
       s.off("friend:call-ended", onEnded);
+      document.removeEventListener("visibilitychange", onVisibility);
       if (callIdRef.current) s.emit("friend:call-end", { call_id: callIdRef.current });
+      stopRing();
       engineRef.current?.close();
+      clearTimeout(noticeTimerRef.current);
     };
-  }, [friendId]);
+  }, [endCall, startRing, stopRing]);
 
   useEffect(() => {
     if (phase !== "connected") return;
@@ -137,41 +265,20 @@ const FriendCall = forwardRef(function FriendCall({ friendId, profile }, ref) {
     return () => clearInterval(t);
   }, [phase]);
 
-  function answer(accept) {
-    const cid = callIdRef.current;
-    if (!cid) return;
-    socketRef.current?.emit("friend:call-answer", { call_id: cid, accept });
-    if (!accept) {
-      engineRef.current?.close();
-      callIdRef.current = null;
-      setCaller(null);
-      setPhase("idle");
-      setNotice("");
-    } else {
-      setCaller(null);
-      setError("");
-      setPhase("calling");
-    }
-  }
-
   function toggleMute() {
     setMuted(engineRef.current?.setMuted(!muted) ?? !muted);
   }
 
-  function enableAudio() {
-    engineRef.current?.resumeAudio();
-  }
-
   const isIncoming = phase === "incoming";
-  const displayName = isIncoming ? caller?.name || "Teman" : name;
-  const displayPhoto = isIncoming ? caller?.photo : profile?.photo;
+  const displayName = peer?.name || "Teman";
 
   return (
-    <>
+    <CallCtx.Provider value={{ start, endCall, phase, peer }}>
+      {children}
       <audio ref={audioRef} autoPlay playsInline className="hidden" />
 
       {notice && phase === "idle" && (
-        <div className="pointer-events-none fixed inset-x-0 bottom-24 z-30 flex justify-center px-4">
+        <div className="pointer-events-none fixed inset-x-0 bottom-24 z-[90] flex justify-center px-4">
           <Banner tone="neutral" icon={<Icon.Info size={15} />} className="pointer-events-auto shadow-soft">
             {notice}
           </Banner>
@@ -179,13 +286,13 @@ const FriendCall = forwardRef(function FriendCall({ friendId, profile }, ref) {
       )}
 
       {phase !== "idle" && (
-        <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-ink/95 px-6 text-center text-white backdrop-blur-md animate-fade-up">
+        <div className="fixed inset-0 z-[100] flex flex-col items-center justify-center bg-ink/95 px-6 text-center text-white backdrop-blur-md animate-fade-up">
           <div className="relative">
             <Avatar
               label={displayName[0].toUpperCase()}
-              src={displayPhoto}
+              src={peer?.photo}
               size={112}
-              tone={profile?.gender === "F" ? "brand" : "neutral"}
+              tone={peer?.gender === "F" ? "brand" : "neutral"}
               className="ring-4 ring-white/15"
             />
             {(phase === "ringing" || phase === "calling") && (
@@ -205,10 +312,13 @@ const FriendCall = forwardRef(function FriendCall({ friendId, profile }, ref) {
                   ? "Menghubungkan audio…"
                   : `Terhubung · ${fmtDur(seconds)}`}
           </p>
+          {phase === "ringing" && (
+            <p className="mt-1 text-xs text-white/45">Teman akan melihat notifikasi saat membuka aplikasi</p>
+          )}
 
           {audioBlocked && phase === "connected" && (
             <button
-              onClick={enableAudio}
+              onClick={() => engineRef.current?.resumeAudio()}
               className="mt-5 rounded-2xl border border-white/20 bg-white/10 px-4 py-2 text-xs font-semibold text-white hover:bg-white/20"
             >
               Audio belum aktif · ketuk untuk mengaktifkan suara
@@ -249,7 +359,7 @@ const FriendCall = forwardRef(function FriendCall({ friendId, profile }, ref) {
                 {muted ? <Icon.MicOff size={22} /> : <Icon.Mic size={22} />}
               </button>
               <button
-                onClick={endCall}
+                onClick={() => endCall("ended")}
                 className="grid h-20 w-20 place-items-center rounded-full bg-red-500 text-white shadow-float transition hover:bg-red-600 active:scale-95"
                 aria-label="Akhiri panggilan"
               >
@@ -257,13 +367,17 @@ const FriendCall = forwardRef(function FriendCall({ friendId, profile }, ref) {
               </button>
             </div>
           )}
+          <button
+            onClick={() => { if (peer?.id) navigate(`/teman/${peer.id}`); }}
+            className="mt-6 text-xs font-semibold text-white/55 underline decoration-white/30 underline-offset-4 hover:text-white"
+          >
+            Buka chat teman
+          </button>
           <p className="mt-3 text-xs text-white/50">
             {isIncoming ? "Suara terenkripsi · hanya kalian berdua" : muted ? "Mikrofon dibisukan" : "Mikrofon aktif"}
           </p>
         </div>
       )}
-    </>
+    </CallCtx.Provider>
   );
-});
-
-export default FriendCall;
+}

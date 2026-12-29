@@ -236,14 +236,20 @@ export default function MatchCall() {
         </span>
         <h1 className="mt-6 text-[24px] font-black tracking-tight">Match Call khusus VIP</h1>
         <p className="mt-2 max-w-[280px] text-sm leading-relaxed text-neutral-600">
-          Fitur panggilan suara acak hanya tersedia untuk pengguna VIP. Upgrade VIP untuk membuka Match Call, prioritas antrean, dan filter pasangan.
+          Match Call (panggilan acak dengan orang baru) khusus VIP. Upgrade VIP untuk membuka Match Call, prioritas antrean, dan filter pasangan.
         </p>
-        <Link to="/vip" className="mt-7 w-full max-w-xs">
+        <div className="mt-5 rounded-2xl border border-brand-100 bg-brand-50/70 px-4 py-3 text-xs leading-relaxed text-neutral-700">
+          <b>Panggilan dengan teman tetap gratis tanpa VIP.</b> Buka tab <b>Teman</b> → pilih teman → ketuk ikon telepon, atau buka detail profilnya.
+        </div>
+        <Link to="/vip" className="mt-6 w-full max-w-xs">
           <Button size="lg" className="w-full">
             <Icon.Spark size={18} /> Upgrade ke VIP
           </Button>
         </Link>
-        <Link to="/match" className="mt-3 text-sm font-semibold text-neutral-500 hover:text-ink">
+        <Link to="/teman" className="mt-3 text-sm font-semibold text-brand hover:underline">
+          Buka panggilan teman (tanpa VIP) →
+        </Link>
+        <Link to="/match" className="mt-2 text-sm font-semibold text-neutral-500 hover:text-ink">
           ← Kembali ke Anon Chat
         </Link>
       </div>
