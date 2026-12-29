@@ -14,7 +14,7 @@ export default function FriendProfile() {
   const [error, setError] = useState("");
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
-  const [sheet, setSheet] = useState(null); // 'report' | 'block'
+  const [sheet, setSheet] = useState(null); // 'report' | 'block' | 'unfriend'
   const [reason, setReason] = useState("");
 
   useEffect(() => {
@@ -43,6 +43,18 @@ export default function FriendProfile() {
     setError("");
     try {
       await api(`/friends/${id}/block`, { method: "POST" });
+      navigate("/teman", { replace: true });
+    } catch (e) {
+      setError(e.message);
+      setBusy(false);
+    }
+  }
+
+  async function unfriend() {
+    setBusy(true);
+    setError("");
+    try {
+      await api(`/friends/${id}`, { method: "DELETE" });
       navigate("/teman", { replace: true });
     } catch (e) {
       setError(e.message);
@@ -121,6 +133,9 @@ export default function FriendProfile() {
           <Button size="lg" variant="secondary" className="w-full" onClick={() => setSheet("report")}>
             <Icon.Flag size={17} /> Laporkan teman ini
           </Button>
+          <Button size="lg" variant="secondary" className="w-full" onClick={() => setSheet("unfriend")}>
+            <Icon.Trash size={17} /> Hapus pertemanan
+          </Button>
           <Button size="lg" variant="danger" className="w-full" onClick={() => setSheet("block")}>
             <Icon.Ban size={17} /> Blokir teman ini
           </Button>
@@ -145,6 +160,20 @@ export default function FriendProfile() {
           <Button className="mt-4 w-full" onClick={report} disabled={busy}>
             {busy ? "Mengirim…" : "Kirim laporan"}
           </Button>
+        </Sheet>
+      )}
+
+      {sheet === "unfriend" && (
+        <Sheet title="Hapus pertemanan?" subtitle={`Kalian tidak akan lagi melihat profil asli ${name}.`} onClose={() => setSheet(null)}>
+          <p className="text-sm leading-relaxed text-neutral-600">
+            Riwayat chat tetap tersimpan, tetapi kalian tidak bisa saling menghubungi atau melakukan panggilan sampai berteman lagi.
+          </p>
+          <div className="mt-5 flex gap-2">
+            <Button variant="secondary" className="flex-1" onClick={() => setSheet(null)} disabled={busy}>Batal</Button>
+            <Button variant="danger" className="flex-1" onClick={unfriend} disabled={busy}>
+              {busy ? "Menghapus…" : "Hapus pertemanan"}
+            </Button>
+          </div>
         </Sheet>
       )}
 

@@ -5,6 +5,7 @@ import { connectSocket } from "../lib/socket.js";
 import { Icon } from "../components/Icons.jsx";
 import { fileToDataUrl } from "../lib/image.js";
 import { Avatar, Button, ChatTop } from "../components/ui.jsx";
+import FriendCall from "./FriendCall.jsx";
 
 function timeLabel(ts) {
   return new Date(ts).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
@@ -37,6 +38,7 @@ export default function FriendChat() {
   const [profile, setProfile] = useState(null);
   const [confirming, setConfirming] = useState(false);
   const bottomRef = useRef(null);
+  const callRef = useRef(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -96,6 +98,7 @@ export default function FriendChat() {
 
   return (
     <div className="flex h-full flex-col bg-cream">
+      <FriendCall ref={callRef} friendId={id} profile={profile} />
       <ChatTop
         backTo="/teman"
         avatar={
@@ -121,6 +124,14 @@ export default function FriendChat() {
             </div>
           ) : (
             <>
+              <button
+                onClick={() => callRef.current?.start()}
+                className="grid h-10 w-10 place-items-center rounded-xl text-neutral-400 transition hover:bg-green-50 hover:text-green-600"
+                aria-label="Panggil suara"
+                title="Panggilan suara"
+              >
+                <Icon.Phone size={18} />
+              </button>
               <Link
                 to={`/teman/${id}/profil`}
                 className="grid h-10 w-10 place-items-center rounded-xl text-neutral-400 transition hover:bg-neutral-100 hover:text-brand"

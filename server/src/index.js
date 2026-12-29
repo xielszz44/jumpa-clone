@@ -1082,6 +1082,7 @@ app.post("/api/friends/:id/block", auth, (req, res) => {
     id,
     req.user.id
   );
+  endFriendCallBetween(req.user.id, id, "removed");
   socketsOf(id).forEach((s) => s.emit("friend:removed", { friend_id: req.user.id }));
   res.json({ ok: true });
 });
@@ -1094,6 +1095,7 @@ app.delete("/api/friends/:id", auth, (req, res) => {
     id,
     req.user.id
   );
+  endFriendCallBetween(req.user.id, id, "removed");
   socketsOf(id).forEach((s) => s.emit("friend:removed", { friend_id: req.user.id }));
   res.json({ ok: true });
 });
@@ -1135,6 +1137,29 @@ app.post("/api/friends/:id/messages", auth, (req, res) => {
 /* ---------- realtime ---------- */
 const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: "*" } });
+
+const friendCalls = new Map(); // call_id -> { a, b, from, to, started_at, timer }
+
+function findFriendCall(a, b) {
+  for (const [call_id, c] of friendCalls) {
+    if ((c.a === a && c.b === b) || (c.a === b && c.b === a)) return { call_id, ...c };
+  }
+  return null;
+}
+
+function endFriendCall(call_id, reason = "ended") {
+  const c = friendCalls.get(call_id);
+  if (!c) return;
+  clearTimeout(c.timer);
+  friendCalls.delete(call_id);
+  socketsOf(c.a).forEach((s) => s.emit("friend:call-ended", { call_id, reason }));
+  socketsOf(c.b).forEach((s) => s.emit("friend:call-ended", { call_id, reason }));
+}
+
+function endFriendCallBetween(a, b, reason = "ended") {
+  const found = findFriendCall(a, b);
+  if (found) endFriendCall(found.call_id, reason);
+}
 
 const waitingUsers = new Map(); // userId -> { since, socket }
 const socketsByUser = new Map(); // userId -> Set<socket>
@@ -1328,6 +1353,55 @@ io.on("connection", (socket) => {
     ).run(Date.now(), uid, fid, fid, uid, fid);
   });
 
+  /* ---------- Panggilan suara antar teman ---------- */
+  socket.on("friend:call", ({ friend_id }) => {
+    const fid = Number(friend_id);
+    if (!isFriend(uid, fid) || isBlocked(uid, fid)) return;
+    if (socketsOf(fid).length === 0) {
+      return socket.emit("friend:call-error", { message: "Teman sedang offline." });
+    }
+    const found = findFriendCall(uid, fid);
+    if (found) {
+      if (found.from === uid) return;
+      return socket.emit("friend:call-error", { message: "Teman sedang dalam panggilan lain." });
+    }
+    const caller = userById(uid);
+    const call_id = crypto.randomUUID();
+    const timer = setTimeout(() => endFriendCall(call_id, "missed"), 45_000);
+    friendCalls.set(call_id, { a: uid, b: fid, from: uid, to: fid, started_at: Date.now(), timer });
+    socketsOf(fid).forEach((s) => s.emit("friend:call-incoming", {
+      call_id,
+      from: uid,
+      name: caller.display_name || caller.username || `Pengguna #${uid}`,
+      photo: caller.photo || null,
+    }));
+    socketsOf(uid).forEach((s) => s.emit("friend:calling", { call_id, friend_id: fid }));
+  });
+
+  socket.on("friend:call-answer", ({ call_id, accept }) => {
+    const c = friendCalls.get(call_id);
+    if (!c || c.to !== uid) return;
+    if (!accept) return endFriendCall(call_id, "declined");
+    clearTimeout(c.timer);
+    socketsOf(c.from).forEach((s) => s.emit("friend:call-started", { call_id, friend_id: c.to, initiator: true }));
+    socketsOf(c.to).forEach((s) => s.emit("friend:call-started", { call_id, friend_id: c.from, initiator: false }));
+  });
+
+  socket.on("friend:call-end", ({ call_id }) => {
+    const c = friendCalls.get(call_id);
+    if (!c || (c.a !== uid && c.b !== uid)) return;
+    endFriendCall(call_id, "ended");
+  });
+
+  socket.on("friend:call-signal", ({ call_id, data }) => {
+    const c = friendCalls.get(call_id);
+    if (!c || (c.a !== uid && c.b !== uid)) return;
+    const other = c.a === uid ? c.b : c.a;
+    socketsOf(other)
+      .filter((s) => s.id !== socket.id)
+      .forEach((s) => s.emit("friend:call-signal", { call_id, from: uid, data }));
+  });
+
   /* ---------- WebRTC signaling untuk Match Call (khusus VIP) ---------- */
   socket.on("call:signal", ({ pair_id, data }) => {
     const p = pairById(pair_id);
@@ -1347,6 +1421,9 @@ io.on("connection", (socket) => {
       if (set.size === 0) {
         socketsByUser.delete(uid);
         onlineUsers.delete(uid);
+        for (const [call_id, c] of friendCalls) {
+          if (c.a === uid || c.b === uid) endFriendCall(call_id, "disconnected");
+        }
       }
     }
     emitPresence();

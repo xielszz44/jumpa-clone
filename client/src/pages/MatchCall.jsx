@@ -4,13 +4,8 @@ import { api } from "../lib/api.js";
 import { useAuth } from "../lib/auth.jsx";
 import { connectSocket } from "../lib/socket.js";
 import { Icon } from "../components/Icons.jsx";
+import { CallEngine } from "../lib/call.js";
 import { Avatar, Banner, Button, EmptyState, PageLoading, Spinner } from "../components/ui.jsx";
-
-const ICE = {
-  iceServers: [
-    { urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302", "stun:stun.cloudflare.com:3478"] },
-  ],
-};
 
 function fmtDur(sec) {
   const m = Math.floor(sec / 60);
@@ -33,12 +28,8 @@ export default function MatchCall() {
   const [now, setNow] = useState(Date.now());
 
   const socketRef = useRef(null);
-  const pcRef = useRef(null);
-  const localStreamRef = useRef(null);
-  const localSetupPromise = useRef(null);
   const audioRef = useRef(null);
-  const remoteStreamRef = useRef(null);
-  const pendingIce = useRef([]);
+  const engineRef = useRef(null);
   const pairIdRef = useRef(null);
   const phaseRef = useRef("idle");
 
@@ -54,6 +45,19 @@ export default function MatchCall() {
   };
 
   useEffect(() => {
+    engineRef.current = new CallEngine({
+      audioEl: () => audioRef.current,
+      onSignal: (data) => socketRef.current?.emit("call:signal", { pair_id: pairIdRef.current, data }),
+      onStatus: ({ connected, audioBlocked: blocked, error: err }) => {
+        if (connected) setPhase((p) => (p === "calling" ? "connected" : p));
+        if (blocked !== undefined) setAudioBlocked(blocked);
+        if (err !== undefined) setError(err);
+      },
+    });
+    return () => engineRef.current?.close();
+  }, []);
+
+  useEffect(() => {
     Promise.all([api("/me"), api("/anon/state")])
       .then(([m, s]) => {
         setMe(m.user);
@@ -62,7 +66,7 @@ export default function MatchCall() {
         if (s.state === "matched" && s.pair?.kind === "call") {
           setPhase("calling");
           // Sambungkan ulang WebRTC bila pengguna reload saat panggilan aktif
-          setupLocal().catch((e) => setError(e.message));
+          engineRef.current?.start().catch((e) => setError(e.message));
         } else if (s.state === "searching" && s.queue_kind === "call") {
           setPhase("searching");
         }
@@ -80,7 +84,7 @@ export default function MatchCall() {
       applyState(d);
       if (d.state === "matched" && d.pair?.kind === "call" && (phaseRef.current === "searching" || phaseRef.current === "idle")) {
         setPhase("calling");
-        setupLocal().catch(() => {});
+        engineRef.current?.start().catch(() => {});
       }
     };
     const onMatched = (d) => {
@@ -99,31 +103,13 @@ export default function MatchCall() {
       setPhase("calling");
       setError("");
       setAudioBlocked(false);
-      if (d.initiator) startCall(true);
-      else setupLocal().catch((e) => setError(e.message));
+      if (d.initiator) engineRef.current?.createOffer().catch((e) => setError(e.message));
+      else engineRef.current?.start().catch((e) => setError(e.message));
       refresh();
     };
-    const onSignal = async (d) => {
-      if (!pcRef.current && !d.data?.type) return;
-      try {
-        const data = d.data;
-        if (data.type === "offer") {
-          await setupLocal();
-          await pcRef.current.setRemoteDescription(data.sdp);
-          const answer = await pcRef.current.createAnswer();
-          await pcRef.current.setLocalDescription(answer);
-          s.emit("call:signal", { pair_id: pairIdRef.current, data: { type: "answer", sdp: answer } });
-          flushIce();
-        } else if (data.type === "answer") {
-          await pcRef.current.setRemoteDescription(data.sdp);
-          flushIce();
-        } else if (data.type === "ice" && data.candidate) {
-          if (pcRef.current.remoteDescription) await pcRef.current.addIceCandidate(data.candidate);
-          else pendingIce.current.push(data.candidate);
-        }
-      } catch (e) {
-        setError("Gagal menyambungkan panggilan.");
-      }
+    const onSignal = (d) => {
+      if (!d?.data) return;
+      engineRef.current?.handleSignal(d.data).catch(() => setError("Gagal menyambungkan panggilan."));
     };
     const onEnded = (d) => {
       if (d.pair_id !== pairIdRef.current) return;
@@ -169,84 +155,8 @@ export default function MatchCall() {
     return () => clearInterval(t);
   }, [phase]);
 
-  function attachRemote(stream) {
-    remoteStreamRef.current = stream;
-    const el = audioRef.current;
-    if (!el) return;
-    if (el.srcObject !== stream) el.srcObject = stream;
-    el.play().then(() => setAudioBlocked(false)).catch(() => setAudioBlocked(true));
-  }
-
-  // Pastikan stream remote tetap terpasang ke elemen audio setelah render
-  useEffect(() => {
-    if (audioRef.current && remoteStreamRef.current && audioRef.current.srcObject !== remoteStreamRef.current) {
-      attachRemote(remoteStreamRef.current);
-    }
-  });
-
-  async function setupLocal() {
-    if (localStreamRef.current) return;
-    if (localSetupPromise.current) return localSetupPromise.current;
-    localSetupPromise.current = (async () => {
-      if (!navigator.mediaDevices?.getUserMedia) throw new Error("Browser tidak mendukung panggilan suara.");
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-      localStreamRef.current = stream;
-      const pc = new RTCPeerConnection(ICE);
-      pcRef.current = pc;
-      stream.getTracks().forEach((t) => pc.addTrack(t, stream));
-      pc.ontrack = (ev) => {
-        const remote = ev.streams?.[0] || new MediaStream([ev.track]);
-        attachRemote(remote);
-        setPhase("connected");
-      };
-      pc.onicecandidate = (ev) => {
-        if (ev.candidate) socketRef.current?.emit("call:signal", { pair_id: pairIdRef.current, data: { type: "ice", candidate: ev.candidate } });
-      };
-      pc.onconnectionstatechange = () => {
-        if (pc.connectionState === "connected") setPhase("connected");
-        if (pc.connectionState === "failed") setError("Koneksi panggilan gagal. Coba panggilan lagi.");
-        if (pc.connectionState === "disconnected") setError("Koneksi panggilan terputus.");
-      };
-    })();
-    try {
-      await localSetupPromise.current;
-    } finally {
-      localSetupPromise.current = null;
-    }
-  }
-
-  function flushIce() {
-    const list = pendingIce.current;
-    pendingIce.current = [];
-    list.forEach((c) => pcRef.current?.addIceCandidate(c).catch(() => {}));
-  }
-
-  async function startCall(initiator) {
-    try {
-      await setupLocal();
-      if (initiator) {
-        const offer = await pcRef.current.createOffer();
-        await pcRef.current.setLocalDescription(offer);
-        socketRef.current.emit("call:signal", { pair_id: pairIdRef.current, data: { type: "offer", sdp: offer } });
-      }
-    } catch (e) {
-      setError(e.message || "Tidak bisa memulai panggilan.");
-    }
-  }
-
   function closeCall() {
-    if (pcRef.current) {
-      try { pcRef.current.close(); } catch {}
-      pcRef.current = null;
-    }
-    if (localStreamRef.current) {
-      localStreamRef.current.getTracks().forEach((t) => t.stop());
-      localStreamRef.current = null;
-    }
-    if (audioRef.current) audioRef.current.srcObject = null;
-    remoteStreamRef.current = null;
-    pendingIce.current = [];
-    setAudioBlocked(false);
+    engineRef.current?.close();
   }
 
   function startSearch() {
@@ -267,19 +177,11 @@ export default function MatchCall() {
   }
 
   function toggleMute() {
-    const tracks = localStreamRef.current?.getAudioTracks() || [];
-    const next = !muted;
-    tracks.forEach((t) => (t.enabled = !next));
-    setMuted(next);
+    setMuted(engineRef.current?.setMuted(!muted) ?? !muted);
   }
 
-  async function enableAudio() {
-    try {
-      await audioRef.current?.play();
-      setAudioBlocked(false);
-    } catch {
-      setError("Browser memblokir audio. Ketuk sekali lagi atau matikan mode senyap perangkat.");
-    }
+  function enableAudio() {
+    engineRef.current?.resumeAudio();
   }
 
   async function pairAction(path) {
