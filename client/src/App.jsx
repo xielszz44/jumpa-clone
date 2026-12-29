@@ -12,6 +12,10 @@ import Friends from "./pages/Friends.jsx";
 import FriendChat from "./pages/FriendChat.jsx";
 import Profile from "./pages/Profile.jsx";
 import Settings from "./pages/Settings.jsx";
+import Vip from "./pages/Vip.jsx";
+import MatchCall from "./pages/MatchCall.jsx";
+import EditProfile from "./pages/EditProfile.jsx";
+import Checkin from "./pages/Checkin.jsx";
 
 function Protected({ children }) {
   const { user, loading } = useAuth();
@@ -55,7 +59,11 @@ export default function App() {
         <Route path="/teman" element={<Friends />} />
         <Route path="/teman/:id" element={<FriendChat />} />
         <Route path="/profil" element={<Profile />} />
+        <Route path="/profil/edit" element={<EditProfile />} />
+        <Route path="/checkin" element={<Checkin />} />
         <Route path="/pengaturan" element={<Settings />} />
+        <Route path="/vip" element={<Vip />} />
+        <Route path="/call" element={<MatchCall />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

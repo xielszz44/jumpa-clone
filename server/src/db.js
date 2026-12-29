@@ -23,6 +23,10 @@ CREATE TABLE IF NOT EXISTS users (
   max_age INTEGER DEFAULT 99,
   birth_date_changed INTEGER DEFAULT 0,
   username_changed_at INTEGER,
+  coins INTEGER NOT NULL DEFAULT 0,
+  vip_until INTEGER NOT NULL DEFAULT 0,
+  photo TEXT,
+  last_checkin_day TEXT,
   created_at INTEGER NOT NULL
 );
 
@@ -97,6 +101,30 @@ CREATE TABLE IF NOT EXISTS reports (
   reason TEXT,
   created_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS coin_transactions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  amount INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  note TEXT DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_coin_tx_user ON coin_transactions(user_id, id);
 `);
+
+/* migrasi aman untuk database lama */
+function ensureColumn(table, col, ddl) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+  if (!cols.includes(col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`);
+}
+ensureColumn("users", "coins", "coins INTEGER NOT NULL DEFAULT 0");
+ensureColumn("users", "vip_until", "vip_until INTEGER NOT NULL DEFAULT 0");
+ensureColumn("users", "photo", "photo TEXT");
+ensureColumn("users", "last_checkin_day", "last_checkin_day TEXT");
+ensureColumn("friend_messages", "image", "image TEXT");
+ensureColumn("friend_messages", "kind", "kind TEXT NOT NULL DEFAULT 'text'");
+ensureColumn("pairs", "kind", "kind TEXT NOT NULL DEFAULT 'anon'");
+ensureColumn("users", "display_name", "display_name TEXT DEFAULT ''");
 
 export default db;

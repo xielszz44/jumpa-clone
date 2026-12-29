@@ -3,6 +3,7 @@ import { useNavigate, useParams } from "react-router-dom";
 import { api } from "../lib/api.js";
 import { connectSocket } from "../lib/socket.js";
 import { Icon } from "../components/Icons.jsx";
+import { fileToDataUrl } from "../lib/image.js";
 import { Avatar, Button, ChatTop } from "../components/ui.jsx";
 
 function timeLabel(ts) {
@@ -17,7 +18,10 @@ function Bubble({ m }) {
           m.mine ? "rounded-br-md bg-brand text-white" : "rounded-bl-md border border-neutral-100 bg-white text-ink"
         }`}
       >
-        <p className="break-words whitespace-pre-wrap">{m.body}</p>
+        {m.image && (
+          <img src={m.image} alt="Gambar" className="mb-1.5 max-h-64 w-full rounded-xl object-cover" />
+        )}
+        {m.body && <p className="break-words whitespace-pre-wrap">{m.body}</p>}
         <p className={`mt-1 text-[10px] ${m.mine ? "text-white/70" : "text-neutral-400"}`}>{timeLabel(m.created_at)}</p>
       </div>
     </div>
@@ -60,6 +64,23 @@ export default function FriendChat() {
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
+
+  const [sending, setSending] = useState(false);
+  const fileRef = useRef(null);
+  async function sendImage(file) {
+    if (!file) return;
+    setSending(true);
+    try {
+      const image = await fileToDataUrl(file, { maxDim: 1280, quality: 0.82 });
+      const s = connectSocket();
+      s.emit("friend:send", { friend_id: Number(id), image, body: text.trim() });
+      setText("");
+    } catch (err) {
+      alert(err.message || "Gagal mengirim gambar.");
+    } finally {
+      setSending(false);
+    }
+  }
 
   function send(e) {
     e.preventDefault();
@@ -128,7 +149,17 @@ export default function FriendChat() {
           placeholder="Tulis pesan…"
           className="h-11 flex-1 rounded-2xl border border-neutral-200 bg-neutral-50 px-4 text-sm outline-none transition focus:border-brand-400 focus:bg-white focus:ring-4 focus:ring-brand-100"
         />
-        <Button type="submit" size="icon" disabled={!text.trim()} className="h-11 w-11 rounded-2xl" aria-label="Kirim">
+        <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={(e) => { sendImage(e.target.files?.[0]); e.target.value = ""; }} />
+        <button
+          type="button"
+          onClick={() => fileRef.current?.click()}
+          disabled={sending}
+          className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl border border-neutral-200 bg-white text-neutral-500 transition hover:bg-neutral-50 disabled:opacity-50"
+          aria-label="Kirim gambar"
+        >
+          <Icon.Image size={19} />
+        </button>
+        <Button type="submit" size="icon" disabled={!text.trim() || sending} className="h-11 w-11 rounded-2xl" aria-label="Kirim">
           <Icon.Send size={18} />
         </Button>
       </form>

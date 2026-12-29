@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { api } from "../lib/api.js";
 import { useAuth } from "../lib/auth.jsx";
 import { connectSocket } from "../lib/socket.js";
@@ -178,10 +179,17 @@ export default function Match() {
   async function openFilter() {
     const me = await api("/me");
     setFilter(me.user.preferences);
+    if (!me.user.vip) return setMenu("filter-locked");
     setMenu("filter");
   }
   async function saveFilter() {
-    await api("/anon/preferences", { method: "PUT", body: filter });
+    setError("");
+    try {
+      await api("/anon/preferences", { method: "PUT", body: filter });
+    } catch (err) {
+      setMenu(null);
+      return setError(err.message);
+    }
     setMenu(null);
     startSearch();
   }
@@ -336,8 +344,9 @@ export default function Match() {
               <Button size="lg" onClick={startSearch} disabled={busy} className="flex-1">
                 <Icon.Spark size={18} /> Mulai chat
               </Button>
-              <Button size="lg" variant="secondary" onClick={openFilter} disabled={busy} className="w-14 px-0" aria-label="Filter pasangan">
+              <Button size="lg" variant="secondary" onClick={openFilter} disabled={busy} className="relative w-14 px-0" aria-label="Filter pasangan">
                 <Icon.Sliders size={20} />
+                {!user?.vip && <Icon.Lock size={11} className="absolute bottom-2 right-2" />}
               </Button>
             </div>
 
@@ -425,6 +434,27 @@ export default function Match() {
           </div>
         )}
       </div>
+
+      {menu === "filter-locked" && (
+        <Sheet title="Filter khusus VIP" subtitle="Fitur pengguna VIP" onClose={() => setMenu(null)}>
+          <div className="flex flex-col items-center text-center">
+            <span className="grid h-16 w-16 place-items-center rounded-2xl bg-amber-50 text-amber-500">
+              <Icon.Lock size={28} />
+            </span>
+            <p className="mt-3 text-sm leading-relaxed text-neutral-600">
+              Pengguna biasa dipasangkan dengan siapa saja secara acak. Upgrade ke VIP untuk memilih gender dan rentang umur lawan bicara, plus prioritas antrean dan Match Call.
+            </p>
+          </div>
+          <Link to="/vip" onClick={() => setMenu(null)} className="mt-5 block">
+            <Button size="lg" className="w-full">
+              <Icon.Crown size={18} /> Lihat VIP
+            </Button>
+          </Link>
+          <Button variant="ghost" size="lg" onClick={() => setMenu(null)} className="mt-2 w-full">
+            Nanti saja
+          </Button>
+        </Sheet>
+      )}
 
       {menu === "filter" && filter && (
         <Sheet title="Filter pasangan" subtitle="Cari yang" onClose={() => setMenu(null)}>

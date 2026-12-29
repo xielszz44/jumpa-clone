@@ -35,7 +35,8 @@ export default function Layout() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
-  const isChat = location.pathname.startsWith("/chat/") || location.pathname.startsWith("/teman/");
+  const isChat =
+    location.pathname.startsWith("/chat/") || location.pathname.startsWith("/teman/") || location.pathname === "/call";
 
   useEffect(() => {
     connectSocket();
@@ -56,6 +57,7 @@ export default function Layout() {
             <div className="flex min-w-0 items-center gap-2.5">
               <Avatar
                 label={(user?.gender_label || user?.email || "A")[0].toUpperCase()}
+                src={user?.photo}
                 size={38}
               />
               <div className="min-w-0">
@@ -82,9 +84,10 @@ export default function Layout() {
         </main>
 
         {!isChat && (
-          <nav className="safe-bottom flex gap-1 border-t border-neutral-100 bg-white px-2 pt-1.5">
-            <NavItem to="/match" label="Anon Chat" icon={<Icon.Spark size={20} />} />
-            <NavItem to="/obrolan" label="Obrolan" icon={<Icon.Chat size={20} />} />
+          <nav className="safe-bottom flex gap-0.5 border-t border-neutral-100 bg-white px-1.5 pt-1.5">
+            <NavItem to="/match" label="Anon" icon={<Icon.Spark size={20} />} />
+            <NavItem to="/call" label="Call" icon={<Icon.Phone size={20} />} />
+            <NavItem to="/vip" label="VIP" icon={<Icon.Star size={20} />} />
             <NavItem to="/teman" label="Teman" icon={<Icon.Users size={20} />} />
             <NavItem to="/profil" label="Profil" icon={<Icon.User size={20} />} />
           </nav>

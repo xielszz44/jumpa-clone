@@ -25,9 +25,42 @@ const LINK_LOCK_MESSAGES = 3;           // link terbuka setelah masing-masing 3 
 const FRIEND_REQUEST_DAILY_LIMIT = 10;
 const TYPING_MS = 3000;
 
+/* ---------- VIP & koin ---------- */
+const VIP_PLANS = {
+  day: { id: "day", label: "1 Hari", days: 1, price: 150 },
+  week: { id: "week", label: "7 Hari", days: 7, price: 700 },
+  month: { id: "month", label: "30 Hari", days: 30, price: 2500 },
+};
+const VIP_PRICE_USD = { day: 0.49, week: 1.99, month: 5.99 };
+const CHECKIN_REWARD = 20;
+const COIN_PACKS = {
+  small: { id: "small", coins: 100, price_usd: 1.49 },
+  medium: { id: "medium", coins: 500, price_usd: 5.99 },
+  large: { id: "large", coins: 1200, price_usd: 11.99 },
+};
+const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
+
 const app = express();
 app.use(cors());
-app.use(express.json({ limit: "100kb" }));
+app.use(express.json({ limit: "8mb" }));
+
+/* ---------- upload gambar ---------- */
+const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(process.env.DATA_DIR || path.join(__dirname, ".."), "uploads");
+fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+app.use("/uploads", express.static(UPLOAD_DIR, { maxAge: "30d", immutable: true }));
+
+const IMG_MIME = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif" };
+
+function saveDataUrl(dataUrl) {
+  const m = /^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/=]+)$/.exec(String(dataUrl || ""));
+  if (!m) return { error: "Format gambar tidak didukung (jpg, png, webp, gif)." };
+  const buf = Buffer.from(m[2], "base64");
+  if (!buf.length) return { error: "Gambar kosong." };
+  if (buf.length > MAX_UPLOAD_BYTES) return { error: "Gambar terlalu besar (maks 4 MB)." };
+  const name = `${Date.now()}-${crypto.randomBytes(8).toString("hex")}.${IMG_MIME[m[1]]}`;
+  fs.writeFileSync(path.join(UPLOAD_DIR, name), buf);
+  return { url: `/uploads/${name}` };
+}
 
 /* ---------- helpers ---------- */
 const BAD_WORDS = ["anjing", "bangsat", "goblok", "kontol", "memek", "tai", "babi", "fuck", "shit"];
@@ -70,16 +103,41 @@ function anonLabel(u) {
   return age ? `${g}, ${age}` : g;
 }
 
+function isVip(u) {
+  return !!u && (u.vip_until || 0) > Date.now();
+}
+
+function todayKey() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function addCoins(userId, amount, kind, note = "") {
+  db.prepare("UPDATE users SET coins = MAX(0, coins + ?) WHERE id = ?").run(amount, userId);
+  db.prepare("INSERT INTO coin_transactions (user_id, amount, kind, note, created_at) VALUES (?, ?, ?, ?, ?)").run(
+    userId,
+    amount,
+    kind,
+    note,
+    Date.now()
+  );
+}
+
 function publicMe(u) {
+  const vip = isVip(u);
   return {
     id: u.id,
     email: u.email,
     username: u.username,
+    display_name: u.display_name || "",
     gender: u.gender,
     gender_label: GENDER_LABEL[u.gender] || null,
     birth_date: u.birth_date,
     age: calcAge(u.birth_date),
     bio: u.bio || "",
+    photo: u.photo || null,
+    coins: u.coins || 0,
+    vip,
+    vip_until: vip ? u.vip_until : null,
     preferences: { gender_filter: u.gender_filter || "any", min_age: u.min_age, max_age: u.max_age },
     onboarding: {
       required: !u.birth_date || !u.gender,
@@ -180,6 +238,7 @@ function pairView(p, me) {
   const duration = Math.max(0, Math.round(((endedAt || Date.now()) - p.started_at) / 1000));
   return {
     pair_id: p.id,
+    kind: p.kind || "anon",
     partner: publicPartner(other),
     started_at: p.started_at,
     end_allowed_at: p.started_at + MIN_END_AFTER_MS,
@@ -239,7 +298,7 @@ function anonStateFor(me) {
 
   const waiting = waitingUsers.get(me);
   if (waiting) {
-    return { state: "searching", queued_since: waiting.since, pair: null, messages: [] };
+    return { state: "searching", queued_since: waiting.since, queue_kind: waiting.kind || "anon", pair: null, messages: [] };
   }
   return { state: "idle", pair: null, messages: [] };
 }
@@ -383,8 +442,11 @@ app.post("/api/onboarding", auth, (req, res) => {
 });
 
 app.patch("/api/me", auth, (req, res) => {
-  const { username, bio } = req.body || {};
+  const { username, bio, display_name } = req.body || {};
   const cur = userById(req.user.id);
+  if (display_name !== undefined) {
+    db.prepare("UPDATE users SET display_name = ? WHERE id = ?").run(clean(display_name).slice(0, 40), cur.id);
+  }
   if (username !== undefined) {
     const uname = String(username).trim().toLowerCase();
     if (!/^[a-z0-9_]{3,20}$/.test(uname)) {
@@ -414,6 +476,12 @@ app.get("/api/username-available", (req, res) => {
 
 app.put("/api/anon/preferences", auth, (req, res) => {
   const cur = userById(req.user.id);
+  if (!isVip(cur)) {
+    return res.status(403).json({
+      error: "Filter pasangan khusus VIP. Upgrade VIP untuk mengatur gender dan rentang umur.",
+      code: "vip_required",
+    });
+  }
   const pref = preferencesOf(cur);
   const { gender_filter, min_age, max_age } = req.body || {};
   const gf = ["any", "F", "M"].includes(gender_filter) ? gender_filter : pref.gender_filter;
@@ -421,6 +489,75 @@ app.put("/api/anon/preferences", auth, (req, res) => {
   const max = Number.isInteger(max_age) ? Math.min(99, Math.max(min, max_age)) : Math.max(min, pref.max_age);
   db.prepare("UPDATE users SET gender_filter = ?, min_age = ?, max_age = ? WHERE id = ?").run(gf, min, max, cur.id);
   res.json({ preferences: { gender_filter: gf, min_age: min, max_age: max } });
+});
+
+/* ---------- VIP, koin, upload foto ---------- */
+app.get("/api/vip", auth, (req, res) => {
+  const u = userById(req.user.id);
+  res.json({
+    vip: isVip(u),
+    vip_until: isVip(u) ? u.vip_until : null,
+    coins: u.coins || 0,
+    plans: Object.values(VIP_PLANS).map((p) => ({ ...p, price_usd: VIP_PRICE_USD[p.id] })),
+    coin_packs: Object.values(COIN_PACKS),
+    checkin_reward: CHECKIN_REWARD,
+    checked_in_today: u.last_checkin_day === todayKey(),
+    vip_perks: {
+      queue_priority: true,
+      match_call: true,
+      partner_filter: true,
+    },
+  });
+});
+
+app.post("/api/vip/checkin", auth, (req, res) => {
+  const u = userById(req.user.id);
+  const today = todayKey();
+  if (u.last_checkin_day === today) {
+    return res.status(409).json({ error: "Kamu sudah check-in hari ini. Coba lagi besok.", code: "already_checked_in" });
+  }
+  db.prepare("UPDATE users SET last_checkin_day = ? WHERE id = ?").run(today, u.id);
+  addCoins(u.id, CHECKIN_REWARD, "checkin", "Hadiah check-in harian");
+  res.json({ ok: true, reward: CHECKIN_REWARD, user: publicMe(userById(u.id)) });
+});
+
+app.post("/api/vip/coins/buy", auth, (req, res) => {
+  // simulasi top-up: di produksi ganti dengan webhook payment gateway
+  const pack = COIN_PACKS[String(req.body?.pack || "")];
+  if (!pack) return res.status(400).json({ error: "Paket koin tidak ditemukan." });
+  addCoins(req.user.id, pack.coins, "topup", `Top-up ${pack.coins} koin ($${pack.price_usd})`);
+  res.json({ ok: true, added: pack.coins, user: publicMe(userById(req.user.id)) });
+});
+
+app.post("/api/vip/purchase", auth, (req, res) => {
+  const plan = VIP_PLANS[String(req.body?.plan || "")];
+  if (!plan) return res.status(400).json({ error: "Paket VIP tidak ditemukan." });
+  const u = userById(req.user.id);
+  if ((u.coins || 0) < plan.price) {
+    return res.status(402).json({ error: `Koin tidak cukup. Butuh ${plan.price} koin.`, code: "insufficient_coins" });
+  }
+  const base = Math.max(u.vip_until || 0, Date.now());
+  const until = base + plan.days * 24 * 3600 * 1000;
+  db.prepare("UPDATE users SET vip_until = ? WHERE id = ?").run(until, u.id);
+  addCoins(u.id, -plan.price, "vip", `VIP ${plan.label}`);
+  res.json({ ok: true, vip_until: until, user: publicMe(userById(u.id)) });
+});
+
+app.put("/api/me/photo", auth, (req, res) => {
+  const saved = saveDataUrl(req.body?.image);
+  if (saved.error) return res.status(400).json({ error: saved.error });
+  db.prepare("UPDATE users SET photo = ? WHERE id = ?").run(saved.url, req.user.id);
+  res.json({ ok: true, photo: saved.url, user: publicMe(userById(req.user.id)) });
+});
+
+app.delete("/api/me/photo", auth, (req, res) => {
+  db.prepare("UPDATE users SET photo = NULL WHERE id = ?").run(req.user.id);
+  res.json({ ok: true, user: publicMe(userById(req.user.id)) });
+});
+
+app.get("/api/anon/filter-locked", auth, (req, res) => {
+  const u = userById(req.user.id);
+  res.json({ locked: !isVip(u), preferences: preferencesOf(u) });
 });
 
 app.get("/api/anon/state", auth, (req, res) => {
@@ -635,19 +772,25 @@ app.get("/api/friends/:id/messages", auth, (req, res) => {
   db.prepare(
     `UPDATE friend_messages SET read_at = ? WHERE (user_a = ? AND user_b = ?) OR (user_a = ? AND user_b = ?) AND sender_id = ? AND read_at IS NULL`
   ).run(Date.now(), req.user.id, id, id, req.user.id, id);
-  res.json({ messages: rows.map((m) => ({ id: m.id, mine: m.sender_id === req.user.id, body: m.body, created_at: m.created_at })) });
+  res.json({ messages: rows.map((m) => ({ id: m.id, mine: m.sender_id === req.user.id, body: m.body, image: m.image || null, created_at: m.created_at })) });
 });
 
 app.post("/api/friends/:id/messages", auth, (req, res) => {
   const id = Number(req.params.id);
   if (!isFriend(req.user.id, id)) return res.status(403).json({ error: "bukan teman" });
   const text = clean(req.body?.body);
-  if (!text) return res.status(400).json({ error: "pesan kosong" });
+  let image = null;
+  if (req.body?.image) {
+    const saved = saveDataUrl(req.body.image);
+    if (saved.error) return res.status(400).json({ error: saved.error });
+    image = saved.url;
+  }
+  if (!text && !image) return res.status(400).json({ error: "pesan kosong" });
   const now = Date.now();
   const info = db
-    .prepare("INSERT INTO friend_messages (user_a, user_b, sender_id, body, created_at) VALUES (?, ?, ?, ?, ?)")
-    .run(req.user.id, id, req.user.id, text, now);
-  const msg = { id: info.lastInsertRowid, mine: true, body: text, created_at: now };
+    .prepare("INSERT INTO friend_messages (user_a, user_b, sender_id, body, image, kind, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .run(req.user.id, id, req.user.id, text, image, image ? "image" : "text", now);
+  const msg = { id: info.lastInsertRowid, mine: true, body: text, image, created_at: now };
   socketsOf(id).forEach((s) => s.emit("friend:message", { friend_id: req.user.id, message: { ...msg, mine: false } }));
   res.json({ message: msg });
 });
@@ -671,25 +814,46 @@ function emitPresence() {
   io.emit("presence", { online: onlineUsers.size, chatting: activeChatCount() });
 }
 
-function tryMatch(socket, user) {
-  for (const [id, entry] of waitingUsers) {
+function tryMatch(socket, user, kind = "anon") {
+  // kandidat antrean diurutkan: VIP lebih dulu, lalu yang paling lama menunggu
+  const candidates = Array.from(waitingUsers.entries())
+    .filter(([, entry]) => (entry.kind || "anon") === kind)
+    .sort((a, b) => {
+      const av = isVip(userById(a[0])) ? 1 : 0;
+      const bv = isVip(userById(b[0])) ? 1 : 0;
+      if (av !== bv) return bv - av;
+      return a[1].since - b[1].since;
+    });
+
+  for (const [id, entry] of candidates) {
     if (id === user.id) continue;
     const other = userById(id);
     if (!other) continue;
     if (isBlocked(user.id, id)) continue;
-    if (!compatible(user, other)) continue;
+    // match call hanya untuk sesama VIP
+    if (kind === "call" && !(isVip(user) && isVip(other))) continue;
+    if (kind === "anon") {
+      // filter pasangan hanya berlaku untuk VIP; non-VIP selalu "semua"
+      const a = isVip(user) ? user : { ...user, gender_filter: "any", min_age: 18, max_age: 99 };
+      const b = isVip(other) ? other : { ...other, gender_filter: "any", min_age: 18, max_age: 99 };
+      if (!compatible(a, b)) continue;
+    }
     waitingUsers.delete(id);
     // buat pair baru
     const now = Date.now();
     const info = db
-      .prepare("INSERT INTO pairs (user_a, user_b, status, started_at, last_activity) VALUES (?, ?, 'active', ?, ?)")
-      .run(user.id, id, now, now);
+      .prepare("INSERT INTO pairs (user_a, user_b, status, started_at, last_activity, kind) VALUES (?, ?, 'active', ?, ?, ?)")
+      .run(user.id, id, now, now, kind);
     const p = pairById(info.lastInsertRowid);
     const room = `pair:${p.id}`;
     entry.socket.join(room);
     socket.join(room);
-    entry.socket.emit("anon:matched", { pair_id: p.id, partner: publicPartner(user), started_at: now, end_allowed_at: now + MIN_END_AFTER_MS });
-    socket.emit("anon:matched", { pair_id: p.id, partner: publicPartner(other), started_at: now, end_allowed_at: now + MIN_END_AFTER_MS });
+    // di Anon Chat partner tetap anonim: tanpa foto. Panggilan suara (call) tidak menampilkan foto.
+    // initiator = pengguna yang baru masuk antrean; lawan bicara yang sudah menunggu menjadi responder.
+    const payload = { pair_id: p.id, kind, partner: publicPartner(user), started_at: now, end_allowed_at: now + MIN_END_AFTER_MS, initiator: false };
+    const payloadOther = { ...payload, partner: publicPartner(other), initiator: true };
+    entry.socket.emit("anon:matched", payload);
+    socket.emit("anon:matched", payloadOther);
     pushState(user.id);
     pushState(id);
     emitPresence();
@@ -723,15 +887,19 @@ io.on("connection", (socket) => {
   const activePair = db.prepare("SELECT id FROM pairs WHERE (user_a = ? OR user_b = ?) AND status = 'active' ORDER BY id DESC LIMIT 1").get(uid, uid);
   if (activePair) socket.join(`pair:${activePair.id}`);
 
-  socket.on("anon:queue", () => {
+  socket.on("anon:queue", (payload = {}) => {
+    const kind = payload?.kind === "call" ? "call" : "anon";
     if (waitingUsers.has(uid)) return;
     const active = db.prepare("SELECT 1 FROM pairs WHERE (user_a = ? OR user_b = ?) AND status = 'active'").get(uid, uid);
     if (active) return;
     const u = userById(uid);
     if (!u.birth_date || !u.gender) return socket.emit("anon:error", { code: "onboarding_required" });
-    waitingUsers.set(uid, { since: Date.now(), socket });
-    if (!tryMatch(socket, u)) {
-      socket.emit("anon:searching", { queued_since: waitingUsers.get(uid).since });
+    if (kind === "call" && !isVip(u)) {
+      return socket.emit("anon:error", { code: "vip_required", message: "Match Call khusus VIP." });
+    }
+    waitingUsers.set(uid, { since: Date.now(), socket, kind });
+    if (!tryMatch(socket, u, kind)) {
+      socket.emit("anon:searching", { queued_since: waitingUsers.get(uid).since, queue_kind: kind });
       pushState(uid);
     }
   });
@@ -792,16 +960,22 @@ io.on("connection", (socket) => {
       .forEach((s) => s.emit("anon:message", { pair_id, message: { ...msg, mine: true }, sender_id: uid }));
   });
 
-  socket.on("friend:send", ({ friend_id, body }) => {
+  socket.on("friend:send", ({ friend_id, body, image }) => {
     const fid = Number(friend_id);
     if (!isFriend(uid, fid)) return;
     const text = clean(body);
-    if (!text) return;
+    let img = null;
+    if (image) {
+      const saved = saveDataUrl(image);
+      if (saved.error) return socket.emit("friend:error", { error: saved.error });
+      img = saved.url;
+    }
+    if (!text && !img) return;
     const now = Date.now();
     const info = db
-      .prepare("INSERT INTO friend_messages (user_a, user_b, sender_id, body, created_at) VALUES (?, ?, ?, ?, ?)")
-      .run(uid, fid, uid, text, now);
-    const msg = { id: info.lastInsertRowid, mine: false, body: text, created_at: now };
+      .prepare("INSERT INTO friend_messages (user_a, user_b, sender_id, body, image, kind, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(uid, fid, uid, text, img, img ? "image" : "text", now);
+    const msg = { id: info.lastInsertRowid, mine: false, body: text, image: img, created_at: now };
     socketsOf(fid).forEach((s) => s.emit("friend:message", { friend_id: uid, message: msg }));
     socket.emit("friend:message", { friend_id: fid, message: { ...msg, mine: true } });
   });
@@ -811,6 +985,17 @@ io.on("connection", (socket) => {
     db.prepare(
       `UPDATE friend_messages SET read_at = ? WHERE (user_a = ? AND user_b = ?) OR (user_a = ? AND user_b = ?) AND sender_id = ? AND read_at IS NULL`
     ).run(Date.now(), uid, fid, fid, uid, fid);
+  });
+
+  /* ---------- WebRTC signaling untuk Match Call (khusus VIP) ---------- */
+  socket.on("call:signal", ({ pair_id, data }) => {
+    const p = pairById(pair_id);
+    if (!p || p.status !== "active" || (p.user_a !== uid && p.user_b !== uid)) return;
+    if (p.kind !== "call") return;
+    const other = otherOf(p, uid);
+    socketsOf(other)
+      .filter((s) => s.id !== socket.id)
+      .forEach((s) => s.emit("call:signal", { pair_id, from: uid, data }));
   });
 
   socket.on("disconnect", () => {

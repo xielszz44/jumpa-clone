@@ -1,114 +1,97 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../lib/api.js";
 import { useAuth } from "../lib/auth.jsx";
 import { Icon } from "../components/Icons.jsx";
-import { Avatar, Banner, Button, Field, inputCls } from "../components/ui.jsx";
+import PhotoPicker from "../components/PhotoPicker.jsx";
+import { PageLoading } from "../components/ui.jsx";
+
+const fmtDate = (ts) =>
+  ts ? new Date(ts).toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" }) : "";
+
+function ListItem({ to, icon, title, sub, badge }) {
+  return (
+    <Link
+      to={to}
+      className="flex items-center gap-3.5 px-4 py-3.5 transition hover:bg-neutral-50 active:bg-neutral-100"
+    >
+      <span className="text-brand">{icon}</span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-[15px] font-semibold text-ink">{title}</span>
+        {sub && <span className="mt-0.5 block text-xs text-neutral-500">{sub}</span>}
+      </span>
+      {badge}
+      <Icon.ChevronRight size={18} className="text-neutral-300" />
+    </Link>
+  );
+}
 
 export default function Profile() {
-  const { user, setUser } = useAuth();
-  const [username, setUsername] = useState(user?.username || "");
-  const [bio, setBio] = useState(user?.bio || "");
-  const [saved, setSaved] = useState(false);
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
+  const { user } = useAuth();
+  const [vip, setVip] = useState(null);
 
-  async function save(e) {
-    e.preventDefault();
-    setSaved(false);
-    setError("");
-    setBusy(true);
-    try {
-      const data = await api("/me", { method: "PATCH", body: { username, bio } });
-      setUser(data.user);
-      setSaved(true);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setBusy(false);
-    }
-  }
+  useEffect(() => {
+    api("/vip").then(setVip).catch(() => {});
+  }, []);
+
+  if (!user) return <PageLoading />;
+
+  const displayName = user.display_name || user.username || "Pengguna";
+  const handle = user.username ? `@${user.username}` : user.email;
 
   return (
     <div className="pb-8">
-      <div className="px-5 pb-2 pt-5">
-        <h1 className="text-[22px] font-black tracking-tight">Profil</h1>
-      </div>
-
-      <div className="px-5">
-        <div className="flex items-center gap-3 rounded-2xl border border-neutral-200/80 bg-white p-4 shadow-sm">
-          <Avatar label={(user?.gender_label || "A")[0]} size={56} />
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-base font-black">
-              {user?.username ? `@${user.username}` : "Belum ada username"}
-            </p>
-            <p className="truncate text-xs text-neutral-500">{user?.email}</p>
-            <div className="mt-1.5 flex flex-wrap gap-1.5">
-              <span className="rounded-full bg-brand-50 px-2.5 py-0.5 text-[11px] font-bold text-brand">
-                {user?.gender_label || "Gender belum diisi"}
-              </span>
-              <span className="rounded-full bg-neutral-100 px-2.5 py-0.5 text-[11px] font-bold text-neutral-600">
-                {user?.age ? `${user.age} tahun` : "Umur belum dihitung"}
-              </span>
-            </div>
-          </div>
-        </div>
-
-        <Banner tone="info" icon={<Icon.Lock size={16} />} className="mt-3">
-          Lawan bicara di Anon Chat <b>tidak pernah melihat profil ini</b> — mereka hanya melihat gender dan umurmu.
-        </Banner>
-
-        <form onSubmit={save} className="mt-5 space-y-4">
-          <Field label="Username" hint="Minimal 3 karakter: huruf kecil, angka, garis bawah. Bisa diganti 1 kali tiap 30 hari.">
-            <input
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              maxLength={20}
-              placeholder="min 3, huruf kecil/angka/_"
-              className={inputCls}
-            />
-          </Field>
-
-          <Field label="Bio" hint="Tanpa link atau kontak. Maksimal 256 karakter.">
-            <textarea
-              value={bio}
-              onChange={(e) => setBio(e.target.value)}
-              maxLength={256}
-              rows={3}
-              placeholder="Ceritakan sedikit tentangmu…"
-              className={inputCls}
-            />
-          </Field>
-
-          {error && (
-            <Banner tone="danger" icon={<Icon.X size={16} />}>
-              {error}
-            </Banner>
-          )}
-          {saved && (
-            <Banner tone="success" icon={<Icon.Check size={16} />}>
-              Profil tersimpan
-            </Banner>
-          )}
-
-          <Button size="lg" disabled={busy} className="w-full">
-            {busy ? "Menyimpan…" : "Simpan"}
-          </Button>
-        </form>
-
+      <header className="flex items-center justify-between px-4 pb-1 pt-4">
+        <h1 className="text-[17px] font-bold tracking-tight">Profil</h1>
         <Link
           to="/pengaturan"
-          className="mt-3 flex items-center gap-3 rounded-2xl border border-neutral-200 bg-white p-3.5 transition hover:bg-neutral-50"
+          className="grid h-10 w-10 place-items-center rounded-full text-neutral-500 transition hover:bg-neutral-100"
+          aria-label="Pengaturan"
         >
-          <span className="grid h-10 w-10 place-items-center rounded-xl bg-neutral-100 text-neutral-600">
-            <Icon.Settings size={19} />
-          </span>
-          <div className="flex-1">
-            <p className="text-sm font-bold">Pengaturan</p>
-            <p className="text-xs text-neutral-500">Tanggal lahir & daftar blokir</p>
-          </div>
-          <Icon.ChevronRight size={18} className="text-neutral-300" />
+          <Icon.Settings size={20} />
         </Link>
+      </header>
+
+      <div className="flex flex-col items-center px-6 pb-2 pt-4 text-center animate-fade-up">
+        <PhotoPicker size={96} />
+        <h2 className="mt-4 text-[22px] font-black tracking-tight">{displayName}</h2>
+        <p className="mt-0.5 text-sm text-neutral-500">
+          {handle}
+          {user.age ? `, ${user.age} tahun` : ""}
+        </p>
+        {user.bio && <p className="mt-3 max-w-[300px] text-sm leading-relaxed text-neutral-600">{user.bio}</p>}
+        <Link
+          to="/profil/edit"
+          className="mt-4 inline-flex h-9 items-center gap-1.5 rounded-xl border border-neutral-200 bg-white px-3.5 text-[13px] font-semibold text-ink transition hover:bg-neutral-50"
+        >
+          <Icon.Camera size={15} />
+          Edit profil
+        </Link>
+      </div>
+
+      <div className="mt-5 overflow-hidden rounded-2xl border border-neutral-200/80 bg-white shadow-sm mx-4 divide-y divide-neutral-100">
+        <ListItem
+          to="/vip"
+          icon={<Icon.Crown size={20} />}
+          title="VIP"
+          sub={user.vip && user.vip_until ? `Aktif sampai ${fmtDate(user.vip_until)}` : "Antrean cepat, Match Call, filter"}
+        />
+        <ListItem
+          to="/vip"
+          icon={<Icon.Gem size={20} />}
+          title="Dompet Koin"
+          sub={`${vip ? vip.coins : user.coins || 0} koin`}
+        />
+        <ListItem
+          to="/checkin"
+          icon={<Icon.Gift size={20} />}
+          title="Check-in harian"
+          sub={vip && !vip.checked_in_today ? `+${vip.checkin_reward} koin belum diklaim` : "Sudah check-in hari ini"}
+        />
+      </div>
+
+      <div className="mt-3 overflow-hidden rounded-2xl border border-neutral-200/80 bg-white shadow-sm mx-4 divide-y divide-neutral-100">
+        <ListItem to="/pengaturan" icon={<Icon.Settings size={20} />} title="Pengaturan" />
       </div>
     </div>
   );

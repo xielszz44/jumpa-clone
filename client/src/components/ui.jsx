@@ -67,14 +67,16 @@ export function Banner({ tone = "info", icon, className = "", children }) {
 }
 
 /* ---------- avatar ---------- */
-export function Avatar({ label = "?", size = 40, online, tone = "brand", className = "" }) {
+export function Avatar({ label = "?", size = 40, online, tone = "brand", src, className = "" }) {
   const tones = {
     brand: "bg-gradient-to-br from-brand-400 to-brand-600 text-white",
     neutral: "bg-neutral-100 text-neutral-500",
   };
   return (
     <span className={`relative inline-grid shrink-0 place-items-center rounded-full font-bold ${tones[tone]} ${className}`} style={{ width: size, height: size, fontSize: Math.round(size * 0.38) }}>
-      {label}
+      <span className="grid h-full w-full place-items-center overflow-hidden rounded-full">
+        {src ? <img src={src} alt="" className="h-full w-full object-cover" /> : label}
+      </span>
       {online && (
         <span className="absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-white bg-green-500" />
       )}
