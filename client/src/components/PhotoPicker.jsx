@@ -3,19 +3,21 @@ import { api } from "../lib/api.js";
 import { useAuth } from "../lib/auth.jsx";
 import { fileToDataUrl } from "../lib/image.js";
 import { Icon } from "./Icons.jsx";
-import { Banner, Sheet } from "./ui.jsx";
+import { Banner, Sheet, Spinner } from "./ui.jsx";
 
 // Tombol edit di pojok avatar: pilih sumber foto (kamera / galeri) lalu unggah.
 export default function PhotoPicker({ size = 96, editable = true }) {
   const { user, setUser } = useAuth();
   const [sheet, setSheet] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [preview, setPreview] = useState(null);
   const [error, setError] = useState("");
   const galleryRef = useRef(null);
   const cameraRef = useRef(null);
 
   const initials = (user?.display_name || user?.username || user?.gender_label || user?.email || "A")[0].toUpperCase();
   const src = user?.photo || null;
+  const shownSrc = preview || src;
 
   async function upload(file) {
     if (!file) return;
@@ -23,10 +25,13 @@ export default function PhotoPicker({ size = 96, editable = true }) {
     setError("");
     try {
       const image = await fileToDataUrl(file, { maxDim: 800, quality: 0.85 });
+      setPreview(image);
       const d = await api("/me/photo", { method: "PUT", body: { image } });
       setUser(d.user);
+      setPreview(null);
       setSheet(false);
     } catch (err) {
+      setPreview(null);
       setError(err.message || "Gagal mengunggah foto.");
     } finally {
       setBusy(false);
@@ -50,11 +55,16 @@ export default function PhotoPicker({ size = 96, editable = true }) {
   return (
     <>
       <span className="relative inline-block" style={{ width: size, height: size }}>
+        {busy && (
+          <span className="absolute inset-0 flex items-center justify-center rounded-full bg-white/90 backdrop-blur z-10">
+            <Spinner className="h-5 w-5" />
+          </span>
+        )}
         <span
           className="grid h-full w-full place-items-center overflow-hidden rounded-full bg-gradient-to-br from-brand-400 to-brand-600 font-black text-white"
           style={{ fontSize: Math.round(size * 0.38) }}
         >
-          {src ? <img src={src} alt="Foto profil" className="h-full w-full object-cover" /> : initials}
+          {shownSrc ? <img src={shownSrc} alt="Foto profil" className="h-full w-full object-cover" /> : initials}
         </span>
         {editable && (
           <button
@@ -101,7 +111,7 @@ export default function PhotoPicker({ size = 96, editable = true }) {
               </span>
               <div className="flex-1">
                 <p className="text-sm font-bold">Pilih dari galeri</p>
-                <p className="text-xs text-neutral-500">JPG, PNG, WEBP, GIF · maks 20 MB</p>
+                <p className="text-xs text-neutral-500">JPG, PNG, WEBP, GIF · maks 4 MB</p>
               </div>
             </button>
             {src && (
@@ -118,7 +128,11 @@ export default function PhotoPicker({ size = 96, editable = true }) {
               </button>
             )}
           </div>
-          {busy && <p className="mt-3 text-center text-xs text-neutral-500">Mengunggah foto…</p>}
+          {busy && (
+            <p className="mt-3 flex items-center justify-center gap-2 text-xs text-neutral-500">
+              <Spinner className="h-4 w-4" /> Mengunggah foto…
+            </p>
+          )}
           <input
             ref={cameraRef}
             type="file"

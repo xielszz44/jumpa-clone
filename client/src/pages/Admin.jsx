@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { api, getToken, setToken } from "../lib/api.js";
 import { fileToDataUrl } from "../lib/image.js";
 import { Icon } from "../components/Icons.jsx";
-import { Banner, Button, Field, PageLoading, inputCls } from "../components/ui.jsx";
+import { Banner, Button, ConfirmSheet, Field, PageLoading, Skeleton, inputCls } from "../components/ui.jsx";
 
 const ADMIN_KEY = "ngobrolyuk_admin_token";
 const getAdminToken = () => localStorage.getItem(ADMIN_KEY);
@@ -127,6 +127,7 @@ function Users() {
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
+  const [confirmId, setConfirmId] = useState(null);
 
   const load = useCallback(() => {
     adminApi(`/admin/users?q=${encodeURIComponent(q)}`)
@@ -151,8 +152,10 @@ function Users() {
   }
 
   async function remove(id) {
-    if (!confirm("Hapus pengguna ini beserta data chatnya?")) return;
+    setConfirmId(null);
     setBusy(true);
+    setErr("");
+    setMsg("");
     try {
       await adminApi(`/admin/users/${id}`, { method: "DELETE" });
       setMsg("Pengguna dihapus.");
@@ -174,7 +177,20 @@ function Users() {
       {msg && <Banner tone="success" icon={<Icon.Check size={16} />}>{msg}</Banner>}
       {err && <Banner tone="danger" icon={<Icon.X size={16} />}>{err}</Banner>}
       {!users ? (
-        <PageLoading />
+        <div className="space-y-2">
+          {Array.from({ length: 4 }).map((_, i) => (
+            <div key={i} className="rounded-2xl border border-neutral-200 bg-white p-3.5">
+              <div className="flex items-start gap-3">
+                <Skeleton h="40px" w="40px" className="!rounded-full shrink-0" />
+                <div className="flex-1 space-y-2">
+                  <Skeleton h="13px" w="50%" />
+                  <Skeleton h="11px" w="75%" />
+                  <Skeleton h="11px" w="60%" />
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
       ) : users.length === 0 ? (
         <p className="py-8 text-center text-sm text-neutral-400">Tidak ada pengguna.</p>
       ) : (
@@ -221,7 +237,7 @@ function Users() {
                     Ban 7 hari
                   </Button>
                 )}
-                <Button size="sm" variant="ghost" className="text-red-500 hover:bg-red-50" disabled={busy} onClick={() => remove(u.id)}>
+                <Button size="sm" variant="ghost" className="text-red-500 hover:bg-red-50" disabled={busy} onClick={() => setConfirmId(u.id)}>
                   <Icon.Trash size={14} /> Hapus
                 </Button>
               </div>
@@ -229,6 +245,13 @@ function Users() {
           ))}
         </ul>
       )}
+      <ConfirmSheet
+        open={confirmId !== null}
+        title="Hapus pengguna?"
+        subtitle="Data chat, teman, dan relasi ikut terhapus permanen."
+        onClose={() => setConfirmId(null)}
+        onConfirm={() => confirmId !== null && remove(confirmId)}
+      />
     </div>
   );
 }

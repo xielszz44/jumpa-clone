@@ -4,8 +4,8 @@ export default {
   theme: {
     extend: {
       colors: {
-        ink: "#1a1614",
-        cream: "#FDFBFA",
+        ink: "var(--ink)",
+        cream: "var(--cream)",
         brand: {
           DEFAULT: "#E8590C",
           50: "#FFF4ED",

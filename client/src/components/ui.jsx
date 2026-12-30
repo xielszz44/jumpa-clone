@@ -129,6 +129,16 @@ export function PageLoading() {
   );
 }
 
+/* ---------- skeleton ---------- */
+export function Skeleton({ className = "", h = "14", w = "full" }) {
+  return (
+    <div
+      className={`rounded-xl bg-neutral-100 animate-pulse ${className}`}
+      style={{ width: w === "full" ? "100%" : w, height: h }}
+    />
+  );
+}
+
 /* ---------- bottom sheet ---------- */
 export function Sheet({ title, subtitle, onClose, children }) {
   return (
@@ -160,6 +170,27 @@ export function Sheet({ title, subtitle, onClose, children }) {
         {children}
       </div>
     </div>
+  );
+}
+
+export function ConfirmSheet({ open, title, subtitle, onConfirm, onClose }) {
+  if (!open) return null;
+  return (
+    <Sheet title={title} subtitle={subtitle} onClose={onClose}>
+      <div className="space-y-3">
+        <div className="bg-red-50 border border-red-100 rounded-xl p-3">
+          <p className="text-sm text-red-700">Aksi ini tidak dapat diurungkan. Data obrolan, teman, dan relasi pengguna akan dihapus permanen.</p>
+        </div>
+        <div className="flex gap-2">
+          <Button variant="secondary" size="sm" onClick={onClose}>
+            Batal
+          </Button>
+          <Button size="sm" variant="danger" onClick={onConfirm}>
+            Ya, hapus
+          </Button>
+        </div>
+      </div>
+    </Sheet>
   );
 }
 

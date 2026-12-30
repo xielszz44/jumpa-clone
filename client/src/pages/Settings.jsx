@@ -5,6 +5,7 @@ import { useAuth } from "../lib/auth.jsx";
 import { Icon } from "../components/Icons.jsx";
 import { Banner, Button, Field, inputCls } from "../components/ui.jsx";
 import { disablePush, enablePush, getPushStatus } from "../lib/push.js";
+import { getTheme, setTheme } from "../lib/theme.js";
 
 const MONTHS = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
 function daysInMonth(year, month) {
@@ -23,6 +24,7 @@ export default function Settings() {
   const [pushState, setPushState] = useState({ supported: true, enabled: false, subscribed: false, permission: "default", publicKey: "" });
   const [pushBusy, setPushBusy] = useState(false);
   const [pushMsg, setPushMsg] = useState("");
+  const [theme, setThemeState] = useState(getTheme());
   const now = new Date();
   const init = user?.birth_date?.split("-").map(Number) || [2000, 1, 1];
   const [day, setDay] = useState(init[2] || 1);
@@ -92,6 +94,38 @@ export default function Settings() {
       </header>
 
       <div className="space-y-4 px-5">
+        <section className="rounded-2xl border border-neutral-200/80 bg-white p-4 shadow-sm">
+          <div className="flex items-center gap-2.5">
+            <span className="grid h-9 w-9 place-items-center rounded-xl bg-neutral-100 text-neutral-600">
+              <Icon.User size={18} />
+            </span>
+            <div>
+              <h2 className="text-sm font-bold">Tampilan</h2>
+              <p className="text-xs text-neutral-500">Tema terang, gelap, atau ikuti perangkat.</p>
+            </div>
+          </div>
+          <div className="mt-3 grid grid-cols-3 gap-2">
+            {[
+              ["auto", "Otomatis"],
+              ["light", "Terang"],
+              ["dark", "Gelap"],
+            ].map(([v, label]) => (
+              <button
+                key={v}
+                type="button"
+                onClick={() => { setTheme(v); setThemeState(v); }}
+                className={`rounded-xl border px-2 py-2.5 text-xs font-semibold transition ${
+                  theme === v
+                    ? "border-brand bg-brand-50 text-brand"
+                    : "border-neutral-200 bg-white text-neutral-600 hover:border-neutral-300"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </section>
+
         <section className="rounded-2xl border border-neutral-200/80 bg-white p-4 shadow-sm">
           <div className="flex items-center gap-2.5">
             <span className="grid h-9 w-9 place-items-center rounded-xl bg-green-50 text-green-600">

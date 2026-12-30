@@ -3,7 +3,7 @@ export function fileToDataUrl(file, { maxDim = 1280, quality = 0.82 } = {}) {
   return new Promise((resolve, reject) => {
     if (!file) return reject(new Error("Tidak ada file."));
     if (!file.type.startsWith("image/")) return reject(new Error("File harus berupa gambar."));
-    if (file.size > 20 * 1024 * 1024) return reject(new Error("Gambar terlalu besar (maks 20 MB)."));
+    if (file.size > 4 * 1024 * 1024) return reject(new Error("Gambar terlalu besar (maks 4 MB)."));
     const reader = new FileReader();
     reader.onerror = () => reject(new Error("Gagal membaca gambar."));
     reader.onload = () => {

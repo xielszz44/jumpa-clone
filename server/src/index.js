@@ -605,9 +605,9 @@ app.get("/api/me", auth, (req, res) => {
   res.json({ user: publicMe(user) });
 });
 
-/* onboarding: wajib isi tanggal lahir + gender */
+/* onboarding: wajib isi tanggal lahir + gender (+ nama tampilan & username) */
 app.post("/api/onboarding", auth, (req, res) => {
-  const { birth_date, gender } = req.body || {};
+  const { birth_date, gender, display_name, username } = req.body || {};
   if (!isValidDate(birth_date)) return res.status(400).json({ error: "Tanggal lahir tidak valid." });
   if (!VALID_GENDERS.includes(gender)) return res.status(400).json({ error: "Pilih jenis kelamin." });
   const age = calcAge(birth_date);
@@ -615,6 +615,35 @@ app.post("/api/onboarding", auth, (req, res) => {
     return res.status(403).json({ error: "NgobrolYuk hanya untuk 18 tahun ke atas.", code: "underage" });
   }
   const user = userById(req.user.id);
+  const firstOnboarding = !user.birth_date || !user.gender;
+  const dn = display_name !== undefined ? clean(display_name).slice(0, 40) : user.display_name || "";
+  let uname = user.username || "";
+  if (username !== undefined) {
+    const next = String(username).trim().toLowerCase();
+    if (next) {
+      if (!/^[a-z0-9_]{3,20}$/.test(next)) {
+        return res.status(400).json({ error: "Username 3–20 karakter: huruf kecil, angka, garis bawah." });
+      }
+      if (next !== user.username) {
+        if (user.username && user.username_changed_at && Date.now() - user.username_changed_at < 30 * 24 * 3600 * 1000) {
+          return res.status(403).json({ error: "Username bisa diganti 1 kali tiap 30 hari." });
+        }
+        const taken = db.prepare("SELECT 1 FROM users WHERE username = ? AND id != ?").get(next, user.id);
+        if (taken) return res.status(409).json({ error: "Username sudah dipakai." });
+        uname = next;
+        db.prepare("UPDATE users SET username = ?, username_changed_at = ? WHERE id = ?").run(uname, Date.now(), user.id);
+      }
+    }
+  }
+  if (firstOnboarding && !dn) {
+    return res.status(400).json({ error: "Isi nama tampilan." });
+  }
+  if (firstOnboarding && !uname) {
+    return res.status(400).json({ error: "Isi username." });
+  }
+  if (dn !== (user.display_name || "")) {
+    db.prepare("UPDATE users SET display_name = ? WHERE id = ?").run(dn, user.id);
+  }
   if (user.birth_date && user.birth_date !== birth_date) {
     if (user.birth_date_changed >= 1) {
       return res.status(403).json({ error: "Tanggal lahir hanya bisa diubah 1 kali.", code: "birth_date_locked" });

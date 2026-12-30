@@ -4,7 +4,7 @@ import { api } from "../lib/api.js";
 import { connectSocket } from "../lib/socket.js";
 import { Icon } from "../components/Icons.jsx";
 import { fileToDataUrl } from "../lib/image.js";
-import { Avatar, Button, ChatTop } from "../components/ui.jsx";
+import { Avatar, Banner, Button, ChatTop } from "../components/ui.jsx";
 import { useFriendCall } from "../lib/callContext.jsx";
 
 function timeLabel(ts) {
@@ -33,7 +33,7 @@ function Bubble({ m }) {
 export default function FriendChat() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const [messages, setMessages] = useState([]);
+  const [messages, setMessages] = useState(null);
   const [text, setText] = useState("");
   const [profile, setProfile] = useState(null);
   const [confirming, setConfirming] = useState(false);
@@ -76,6 +76,7 @@ export default function FriendChat() {
   }, [messages]);
 
   const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
   const fileRef = useRef(null);
   async function sendImage(file) {
     if (!file) return;
@@ -86,7 +87,7 @@ export default function FriendChat() {
       s.emit("friend:send", { friend_id: Number(id), image, body: text.trim() });
       setText("");
     } catch (err) {
-      alert(err.message || "Gagal mengirim gambar.");
+      setError(err.message || "Gagal mengirim gambar.");
     } finally {
       setSending(false);
     }
@@ -162,8 +163,22 @@ export default function FriendChat() {
         }
       />
 
+      {error && (
+        <Banner tone="danger" icon={<Icon.X size={14} />} className="mx-4 mt-3">
+          {error}
+        </Banner>
+      )}
       <div className="chat-scroll flex-1 space-y-2 overflow-y-auto px-4 py-4">
-        {messages.length === 0 && (
+        {messages === null && (
+          <div className="space-y-3 pt-2">
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i} className={`flex ${i % 2 ? "justify-end" : "justify-start"}`}>
+                <div className={`h-10 rounded-2xl bg-neutral-100 animate-pulse ${i % 2 ? "w-[55%]" : "w-[45%]"}`} />
+              </div>
+            ))}
+          </div>
+        )}
+        {messages?.length === 0 && (
           <div className="flex flex-col items-center pt-10 text-center">
             <span className="grid h-14 w-14 place-items-center rounded-2xl bg-brand-50 text-brand">
               <Icon.Chat size={26} />
@@ -172,7 +187,7 @@ export default function FriendChat() {
             <p className="mt-1 max-w-[240px] text-xs text-neutral-400">Sapa temanmu di sini 👋</p>
           </div>
         )}
-        {messages.map((m) => (
+        {(messages || []).map((m) => (
           <Bubble key={m.id} m={m} />
         ))}
         <div ref={bottomRef} />

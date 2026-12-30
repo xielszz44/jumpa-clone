@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../lib/api.js";
 import { Icon } from "../components/Icons.jsx";
-import { Avatar, Button, EmptyState, PageHeader, PageLoading } from "../components/ui.jsx";
+import { Avatar, Button, EmptyState, PageHeader, Skeleton } from "../components/ui.jsx";
 
 function fmtTime(ts) {
   const diff = Date.now() - ts;
@@ -25,7 +25,21 @@ export default function Matches() {
       .catch(() => {});
   }, []);
 
-  if (!state) return <PageLoading />;
+  if (!state)
+    return (
+      <div className="px-5 pt-6">
+        <Skeleton h="26px" w="120px" className="mb-5" />
+        {Array.from({ length: 5 }).map((_, i) => (
+          <div key={i} className="mb-2 flex items-center gap-3 rounded-2xl p-2.5">
+            <Skeleton h="44px" w="44px" className="!rounded-full shrink-0" />
+            <div className="flex-1 space-y-2">
+              <Skeleton h="13px" w="45%" />
+              <Skeleton h="11px" w="70%" />
+            </div>
+          </div>
+        ))}
+      </div>
+    );
 
   const hasActive = state.state === "matched";
 
@@ -84,17 +98,30 @@ export default function Matches() {
           />
         ) : (
           <ul className="mt-2 space-y-1.5">
-            {friends.map((f, i) => (
+            {friends.map((f, i) => {
+              const p = f.profile || {};
+              const name = p.name || "Teman";
+              return (
               <li key={f.user_id} className="animate-fade-up" style={{ animationDelay: `${i * 30}ms` }}>
                 <Link
                   to={`/teman/${f.user_id}`}
                   className="flex items-center gap-3 rounded-2xl p-2.5 transition hover:bg-neutral-50 active:bg-neutral-100"
                 >
-                  <Avatar label="T" size={44} tone="neutral" online={f.online} />
+                  <Avatar
+                    label={p.name || "T"}
+                    src={p.photo}
+                    size={44}
+                    tone={p.gender === "F" ? "brand" : "neutral"}
+                    online={f.online}
+                  />
                   <div className="min-w-0 flex-1">
-                    <p className="flex items-center gap-2 text-sm font-bold">
-                      Teman
-                      {f.online && <span className="text-[11px] font-semibold text-green-600">online</span>}
+                    <p className="flex items-center gap-1.5 text-sm font-bold">
+                      <span className="truncate">{p.name || "Teman"}</span>
+                      {p.vip && <Icon.Star size={13} className="shrink-0 text-amber-500" />}
+                      {f.online && <span className="shrink-0 text-[10px] font-semibold text-green-600">online</span>}
+                    </p>
+                    <p className="truncate text-[12px] text-neutral-400">
+                      {[p.gender_label, p.age ? `${p.age} th` : "", p.username ? `@${p.username}` : ""].filter(Boolean).join(" · ") || ""}
                     </p>
                     <p className="truncate text-[13px] text-neutral-500">
                       {f.last_message
@@ -108,11 +135,20 @@ export default function Matches() {
                     </span>
                   )}
                   {f.last_message && (
-                    <span className="shrink-0 text-[11px] text-neutral-400">{fmtTime(f.last_message.created_at)}</span>
+                    <span className="shrink-0 self-start pt-1 text-[11px] text-neutral-400">{fmtTime(f.last_message.created_at)}</span>
                   )}
                 </Link>
+                <Link
+                  to={`/teman/${f.user_id}/profil`}
+                  className="grid h-10 w-10 shrink-0 place-items-center rounded-xl text-neutral-400 transition hover:bg-neutral-100 hover:text-brand"
+                  aria-label={`Lihat profil ${p.name || "Teman"}`}
+                  title="Lihat detail profil"
+                >
+                  <Icon.User size={18} />
+                </Link>
               </li>
-            ))}
+              );
+            })}
           </ul>
         )}
       </div>

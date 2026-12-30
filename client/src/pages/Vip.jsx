@@ -3,7 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { api } from "../lib/api.js";
 import { useAuth } from "../lib/auth.jsx";
 import { Icon } from "../components/Icons.jsx";
-import { Banner, Button, PageHeader, PageLoading } from "../components/ui.jsx";
+import { Banner, Button, PageHeader, Skeleton } from "../components/ui.jsx";
 
 function fmtDate(ts) {
   if (!ts) return "";
@@ -81,7 +81,17 @@ export default function Vip() {
     }
   }
 
-  if (!data) return <PageLoading />;
+  if (!data)
+    return (
+      <div className="px-5 pt-6">
+        <Skeleton h="26px" w="150px" className="mb-5" />
+        <Skeleton h="128px" className="!rounded-3xl mb-4" />
+        <Skeleton h="96px" className="!rounded-2xl mb-4" />
+        <Skeleton h="72px" className="!rounded-2xl mb-2" />
+        <Skeleton h="72px" className="!rounded-2xl mb-4" />
+        <Skeleton h="96px" className="!rounded-2xl" />
+      </div>
+    );
 
   return (
     <div className="pb-8">

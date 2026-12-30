@@ -273,14 +273,30 @@ export function registerAdmin(ctx) {
     const id = Number(req.params.id);
     const u = userById(id);
     if (!u) return res.status(404).json({ error: "Pengguna tidak ditemukan." });
-    db.prepare("DELETE FROM friends WHERE user_id = ? OR friend_id = ?").run(id, id);
-    db.prepare("DELETE FROM friend_messages WHERE user_a = ? OR user_b = ?").run(id, id);
-    db.prepare("DELETE FROM blocks WHERE blocker_id = ? OR blocked_id = ?").run(id, id);
-    db.prepare("DELETE FROM messages WHERE pair_id IN (SELECT id FROM pairs WHERE user_a = ? OR user_b = ?)").run(id, id);
-    db.prepare("DELETE FROM pairs WHERE user_a = ? OR user_b = ?").run(id, id);
-    db.prepare("DELETE FROM coin_transactions WHERE user_id = ?").run(id);
-    db.prepare("DELETE FROM payments WHERE user_id = ?").run(id);
-    db.prepare("DELETE FROM users WHERE id = ?").run(id);
+    if (u.is_admin) return res.status(403).json({ error: "Akun admin tidak bisa dihapus." });
+    try {
+      db.exec("BEGIN");
+      // friend_requests punya FK ke pairs → wajib dihapus sebelum pairs/users
+      db.prepare("DELETE FROM friend_requests WHERE from_id = ? OR to_id = ?").run(id, id);
+      db.prepare("DELETE FROM friend_requests WHERE pair_id IN (SELECT id FROM pairs WHERE user_a = ? OR user_b = ?)").run(id, id);
+      db.prepare("DELETE FROM messages WHERE pair_id IN (SELECT id FROM pairs WHERE user_a = ? OR user_b = ?)").run(id, id);
+      db.prepare("DELETE FROM messages WHERE sender_id = ?").run(id);
+      db.prepare("DELETE FROM pairs WHERE user_a = ? OR user_b = ?").run(id, id);
+      db.prepare("DELETE FROM friends WHERE user_id = ? OR friend_id = ?").run(id, id);
+      db.prepare("DELETE FROM friend_messages WHERE user_a = ? OR user_b = ? OR sender_id = ?").run(id, id, id);
+      db.prepare("DELETE FROM blocks WHERE blocker_id = ? OR blocked_id = ?").run(id, id);
+      db.prepare("DELETE FROM reports WHERE reporter_id = ? OR reported_id = ?").run(id, id);
+      db.prepare("DELETE FROM coin_transactions WHERE user_id = ?").run(id);
+      db.prepare("DELETE FROM payments WHERE user_id = ?").run(id);
+      db.prepare("DELETE FROM push_subscriptions WHERE user_id = ?").run(id);
+      db.prepare("DELETE FROM users WHERE id = ?").run(id);
+      db.exec("COMMIT");
+    } catch (e) {
+      try { db.exec("ROLLBACK"); } catch {}
+      return res.status(500).json({ error: `Gagal menghapus pengguna: ${e.message}` });
+    }
+    onlineUsers.delete(id);
+    waitingUsers.delete(id);
     logAction(req, "user_delete", `#${id} (${u.email || u.username || "-"})`);
     res.json({ ok: true });
   });

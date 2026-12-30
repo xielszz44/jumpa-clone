@@ -4,7 +4,7 @@ import { api } from "../lib/api.js";
 import { connectSocket } from "../lib/socket.js";
 import { useFriendCall } from "../lib/callContext.jsx";
 import { Icon } from "../components/Icons.jsx";
-import { Avatar, Button, EmptyState, PageHeader, PageLoading } from "../components/ui.jsx";
+import { Avatar, Button, EmptyState, PageHeader, Skeleton } from "../components/ui.jsx";
 
 function fmtTime(ts) {
   if (!ts) return "";
@@ -47,7 +47,21 @@ export default function Friends() {
     };
   }, []);
 
-  if (friends === null) return <PageLoading />;
+  if (friends === null)
+    return (
+      <div className="px-5 pt-6">
+        <Skeleton h="26px" w="120px" className="mb-5" />
+        {Array.from({ length: 5 }).map((_, i) => (
+          <div key={i} className="mb-2 flex items-center gap-3 rounded-2xl p-2.5">
+            <Skeleton h="44px" w="44px" className="!rounded-full shrink-0" />
+            <div className="flex-1 space-y-2">
+              <Skeleton h="13px" w="45%" />
+              <Skeleton h="11px" w="70%" />
+            </div>
+          </div>
+        ))}
+      </div>
+    );
 
   return (
     <div className="pb-6">
