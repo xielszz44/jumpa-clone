@@ -141,6 +141,39 @@ function setConfig(key, value) {
   ).run(key, JSON.stringify(value), Date.now());
 }
 
+/* migrasi sekali: config lama masih menyimpan harga USD → ubah ke Rupiah */
+function migrateConfigToIdr() {
+  try {
+    const plans = getConfig("vip_plans");
+    if (plans && typeof plans === "object") {
+      let changed = false;
+      const out = {};
+      for (const [id, p] of Object.entries(plans)) {
+        const copy = { ...p };
+        if (copy.price_usd !== undefined) { delete copy.price_usd; changed = true; }
+        if (!copy.price_idr) { copy.price_idr = VIP_PRICE_IDR[id] || VIP_PRICE_IDR.day; changed = true; }
+        out[id] = copy;
+      }
+      if (changed) setConfig("vip_plans", out);
+    }
+    const packs = getConfig("coin_packs");
+    if (packs) {
+      let changed = false;
+      const list = Array.isArray(packs) ? packs : Object.values(packs);
+      const out = list.map((p) => {
+        const copy = { ...p };
+        if (copy.price_usd !== undefined) { delete copy.price_usd; changed = true; }
+        if (!copy.price_idr) { copy.price_idr = COIN_PACKS[copy.id]?.price_idr || 12_000; changed = true; }
+        return copy;
+      });
+      if (changed) setConfig("coin_packs", out);
+    }
+  } catch (e) {
+    console.error("migrateConfigToIdr:", e.message);
+  }
+}
+migrateConfigToIdr();
+
 const app = express();
 app.disable("x-powered-by");
 /* ---------- header keamanan ---------- */
