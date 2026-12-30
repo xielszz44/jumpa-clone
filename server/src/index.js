@@ -1050,7 +1050,7 @@ app.post("/api/vip/coins/buy", auth, async (req, res) => {
   if (isManual) {
     db.prepare(
       "INSERT INTO payments (reference_id, user_id, kind, pack_id, coins, amount, status, method, created_at) VALUES (?, ?, 'coins', ?, ?, ?, 'pending', 'manual', ?)"
-    ).run(reference, req.user.id, pack.id, couponApplied ? couponApplied.final : amount, Date.now());
+    ).run(reference, req.user.id, pack.id, pack.coins, couponApplied ? couponApplied.final : amount, Date.now());
     if (couponApplied) redeemCoupon(couponApplied.coupon, req.user.id);
     notifyPaymentOwner(
       "Top-up manual baru",
@@ -1304,6 +1304,13 @@ app.post("/api/pairs/:id/friend-request", auth, (req, res) => {
   socketsOf(other).forEach((s) => s.emit("anon:friend-request", { pair_id: p.id }));
   pushState(req.user.id);
   pushState(other);
+  push.sendToUser(other, {
+    type: "friend_request",
+    title: "Ada yang mengajakmu berteman",
+    body: "Buka NgobrolYuk untuk menerima ajakan teman sebelum chat berakhir.",
+    url: "/obrolan",
+    tag: `ngobrolyuk-freq-${p.id}`,
+  }).catch(() => {});
   res.json({ ok: true, pair: pairView(p, req.user.id) });
 });
 

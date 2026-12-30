@@ -4,7 +4,7 @@ import { api } from "../lib/api.js";
 import { connectSocket } from "../lib/socket.js";
 import { Icon } from "../components/Icons.jsx";
 import { fileToDataUrl } from "../lib/image.js";
-import { Avatar, Banner, Button, ChatTop } from "../components/ui.jsx";
+import { Avatar, Banner, Button, ChatTop, ConfirmSheet, Sheet } from "../components/ui.jsx";
 import { useFriendCall } from "../lib/callContext.jsx";
 
 function timeLabel(ts) {
@@ -37,6 +37,9 @@ export default function FriendChat() {
   const [text, setText] = useState("");
   const [profile, setProfile] = useState(null);
   const [confirming, setConfirming] = useState(false);
+  const [menu, setMenu] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [clearConfirm, setClearConfirm] = useState(false);
   const bottomRef = useRef(null);
   const call = useFriendCall();
 
@@ -47,6 +50,12 @@ export default function FriendChat() {
       .catch(() => navigate("/teman"));
     api(`/friends/${id}`)
       .then((d) => !cancelled && setProfile(d.friend))
+      .catch(() => {});
+    api("/friends")
+      .then((d) => {
+        const f = d.friends.find((x) => String(x.user_id) === String(id));
+        if (!cancelled && f) setMuted(!!f.muted);
+      })
       .catch(() => {});
     const s = connectSocket();
     const onMsg = (d) => {
@@ -59,14 +68,19 @@ export default function FriendChat() {
     const onReconnect = () => {
       api(`/friends/${id}`).catch(() => navigate("/teman", { replace: true }));
     };
+    const onCleared = (d) => {
+      if (String(d.friend_id) === String(id)) setMessages([]);
+    };
     s.on("friend:message", onMsg);
     s.on("friend:removed", onRemoved);
+    s.on("friend:cleared", onCleared);
     s.on("connect", onReconnect);
     s.emit("friend:read", { friend_id: Number(id) });
     return () => {
       cancelled = true;
       s.off("friend:message", onMsg);
       s.off("friend:removed", onRemoved);
+      s.off("friend:cleared", onCleared);
       s.off("connect", onReconnect);
     };
   }, [id, navigate]);
@@ -105,6 +119,25 @@ export default function FriendChat() {
   async function unfriend() {
     await api(`/friends/${id}`, { method: "DELETE" });
     navigate("/teman");
+  }
+
+  async function toggleMute() {
+    try {
+      const d = await api(`/friends/${id}/mute`, { method: "POST", body: { muted: !muted } });
+      setMuted(!!d.muted);
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+
+  async function clearHistory() {
+    setClearConfirm(false);
+    try {
+      await api(`/friends/${id}/messages`, { method: "DELETE" });
+      setMessages([]);
+    } catch (e) {
+      setError(e.message);
+    }
   }
 
   return (
@@ -151,12 +184,12 @@ export default function FriendChat() {
                 <Icon.User size={18} />
               </Link>
               <button
-                onClick={() => setConfirming(true)}
-                className="grid h-10 w-10 place-items-center rounded-xl text-neutral-400 transition hover:bg-red-50 hover:text-red-600"
-                aria-label="Hapus teman"
-                title="Hapus teman"
+                onClick={() => setMenu(true)}
+                className="grid h-10 w-10 place-items-center rounded-xl text-neutral-400 transition hover:bg-neutral-100 hover:text-ink"
+                aria-label="Menu lain"
+                title="Menu lain"
               >
-                <Icon.Trash size={18} />
+                <Icon.Settings size={18} />
               </button>
             </>
           )
@@ -215,6 +248,31 @@ export default function FriendChat() {
           <Icon.Send size={18} />
         </Button>
       </form>
+
+      {menu && (
+        <Sheet title="Opsi chat" subtitle={profile?.display_name || profile?.username || "Teman"} onClose={() => setMenu(false)}>
+          <div className="space-y-2">
+            <Button variant="secondary" size="lg" className="w-full" onClick={async () => { await toggleMute(); setMenu(false); }}>
+              <Icon.Bell size={17} /> {muted ? (<>Matikan bisu notifikasi</>) : (<>Bisukan notifikasi teman ini</>)}
+            </Button>
+            <Button variant="secondary" size="lg" className="w-full" onClick={() => { setMenu(false); setClearConfirm(true); }}>
+              <Icon.Trash size={17} /> Hapus riwayat chat
+            </Button>
+            <Button variant="danger" size="lg" className="w-full" onClick={() => { setMenu(false); setConfirming(true); }}>
+              <Icon.User size={17} /> Hapus teman
+            </Button>
+          </div>
+        </Sheet>
+      )}
+      <ConfirmSheet
+        open={clearConfirm}
+        title="Hapus riwayat chat?"
+        subtitle="Riwayat pesan dengan teman ini akan hilang."
+        message="Riwayat obrolan akan dihapus untuk kalian berdua dan tidak bisa dikembalikan."
+        confirmLabel="Ya, hapus riwayat"
+        onClose={() => setClearConfirm(false)}
+        onConfirm={clearHistory}
+      />
     </div>
   );
 }

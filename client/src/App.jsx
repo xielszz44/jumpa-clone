@@ -21,6 +21,7 @@ import Checkin from "./pages/Checkin.jsx";
 import Payment from "./pages/Payment.jsx";
 import Nearby from "./pages/Nearby.jsx";
 import Transactions from "./pages/Transactions.jsx";
+import Referral from "./pages/Referral.jsx";
 import Admin from "./pages/Admin.jsx";
 
 function Protected({ children }) {
@@ -73,6 +74,7 @@ export default function App() {
         <Route path="/checkin" element={<Checkin />} />
         <Route path="/dekat" element={<Nearby />} />
         <Route path="/riwayat" element={<Transactions />} />
+        <Route path="/undang" element={<Referral />} />
         <Route path="/pengaturan" element={<Settings />} />
         <Route path="/vip" element={<Vip />} />
         <Route path="/call" element={<MatchCall />} />

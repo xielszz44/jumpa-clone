@@ -86,7 +86,19 @@ export default function Profile() {
           to="/checkin"
           icon={<Icon.Gift size={20} />}
           title="Check-in harian"
-          sub={vip && !vip.checked_in_today ? `+${vip.checkin_reward} koin belum diklaim` : "Sudah check-in hari ini"}
+          sub={vip && !vip.checked_in_today ? `+${vip.checkin_reward} koin belum diklaim` : `Streak ${user.checkin_streak || 0} hari`}
+        />
+        <ListItem
+          to="/riwayat"
+          icon={<Icon.Ticket size={20} />}
+          title="Riwayat transaksi"
+          sub="Top-up, status, dan mutasi koin"
+        />
+        <ListItem
+          to="/undang"
+          icon={<Icon.UserPlus size={20} />}
+          title="Undang teman"
+          sub="Dapat koin dari teman baru"
         />
       </div>
 

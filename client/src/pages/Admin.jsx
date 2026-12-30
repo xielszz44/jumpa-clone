@@ -950,6 +950,155 @@ function AdminPushToggle() {
   );
 }
 
+function Coupons() {
+  const [rows, setRows] = useState(null);
+  const [form, setForm] = useState({ code: "", kind: "percent", value: 10, max_uses: 0, min_amount: 0 });
+  const [msg, setMsg] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(() => adminApi("/admin/coupons").then((d) => setRows(d.coupons)).catch((e) => setErr(e.message)), []);
+  useEffect(() => { load(); }, [load]);
+
+  async function create(e) {
+    e.preventDefault();
+    setBusy(true); setMsg(""); setErr("");
+    try {
+      await adminApi("/admin/coupons", { method: "POST", body: form });
+      setMsg(`Kupon ${form.code.toUpperCase()} dibuat.`);
+      setForm({ code: "", kind: "percent", value: 10, max_uses: 0, min_amount: 0 });
+      load();
+    } catch (er) { setErr(er.message); } finally { setBusy(false); }
+  }
+  async function toggle(c) {
+    await adminApi(`/admin/coupons/${c.id}`, { method: "PATCH", body: { active: !c.active } }).catch((e) => setErr(e.message));
+    load();
+  }
+  async function remove(c) {
+    await adminApi(`/admin/coupons/${c.id}`, { method: "DELETE" }).catch((e) => setErr(e.message));
+    load();
+  }
+
+  return (
+    <div className="space-y-4">
+      <h2 className="text-sm font-bold uppercase tracking-wider text-neutral-400">Kupon diskon</h2>
+      {msg && <Banner tone="success" icon={<Icon.Check size={16} />}>{msg}</Banner>}
+      {err && <Banner tone="danger" icon={<Icon.X size={16} />}>{err}</Banner>}
+      <form onSubmit={create} className="space-y-3 rounded-2xl border border-neutral-200 bg-white p-4">
+        <h3 className="text-sm font-bold">Buat kupon</h3>
+        <div className="grid gap-2 sm:grid-cols-2">
+          <input value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value.toUpperCase() })} className={inputCls} placeholder="KODE (mis. HEMAT20)" />
+          <select value={form.kind} onChange={(e) => setForm({ ...form, kind: e.target.value })} className={inputCls}>
+            <option value="percent">Diskon %</option>
+            <option value="fixed">Potongan Rp</option>
+          </select>
+          <input type="number" min={1} value={form.value} onChange={(e) => setForm({ ...form, value: Number(e.target.value) })} className={inputCls} placeholder={form.kind === "percent" ? "Persen (1-90)" : "Nominal Rp"} />
+          <input type="number" min={0} value={form.max_uses} onChange={(e) => setForm({ ...form, max_uses: Number(e.target.value) })} className={inputCls} placeholder="Maks pemakaian (0 = tak terbatas)" />
+        </div>
+        <Button type="submit" size="sm" disabled={busy || !form.code.trim()}>{busy ? "Menyimpan…" : "Buat kupon"}</Button>
+      </form>
+      {!rows ? <PageLoading /> : rows.length === 0 ? (
+        <p className="py-6 text-center text-sm text-neutral-400">Belum ada kupon.</p>
+      ) : (
+        <ul className="space-y-2">
+          {rows.map((c) => (
+            <li key={c.id} className="flex items-center gap-3 rounded-2xl border border-neutral-200 bg-white p-3.5">
+              <div className="min-w-0 flex-1">
+                <p className="font-mono text-sm font-bold">{c.code}</p>
+                <p className="text-xs text-neutral-500">
+                  {c.kind === "percent" ? `${c.value}%` : `Rp${Number(c.value).toLocaleString("id-ID")}`} · dipakai {c.used_count}{c.max_uses ? `/${c.max_uses}` : ""} · {c.active ? "aktif" : "nonaktif"}
+                </p>
+              </div>
+              <Button size="sm" variant="secondary" onClick={() => toggle(c)}>{c.active ? "Nonaktifkan" : "Aktifkan"}</Button>
+              <Button size="sm" variant="danger" onClick={() => remove(c)}>Hapus</Button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function System() {
+  const [backups, setBackups] = useState(null);
+  const [errors, setErrors] = useState(null);
+  const [msg, setMsg] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(() => {
+    adminApi("/admin/backups").then((d) => setBackups(d.backups)).catch((e) => setErr(e.message));
+    adminApi("/admin/client-errors").then((d) => setErrors(d.errors)).catch(() => {});
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  async function backup() {
+    setBusy(true); setMsg(""); setErr("");
+    try {
+      const d = await adminApi("/admin/backup", { method: "POST" });
+      setMsg(`Backup dibuat: ${d.backup.filename}`);
+      load();
+    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  }
+  async function download(b) {
+    try {
+      const res = await fetch(`/api/admin/backups/${b.id}/download`, { headers: { Authorization: `Bearer ${getAdminToken()}` } });
+      if (!res.ok) throw new Error("Gagal mengunduh backup.");
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = b.filename; a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) { setErr(e.message); }
+  }
+  async function clearErrors() {
+    await adminApi("/admin/client-errors", { method: "DELETE" }).catch(() => {});
+    load();
+  }
+
+  return (
+    <div className="space-y-4">
+      <h2 className="text-sm font-bold uppercase tracking-wider text-neutral-400">Sistem</h2>
+      {msg && <Banner tone="success" icon={<Icon.Check size={16} />}>{msg}</Banner>}
+      {err && <Banner tone="danger" icon={<Icon.X size={16} />}>{err}</Banner>}
+      <section className="rounded-2xl border border-neutral-200 bg-white p-4">
+        <div className="flex items-center justify-between">
+          <h3 className="text-sm font-bold">Backup database</h3>
+          <Button size="sm" onClick={backup} disabled={busy}>{busy ? "Membuat…" : "Backup sekarang"}</Button>
+        </div>
+        <p className="mt-1 text-xs text-neutral-500">Backup otomatis harian; 14 backup terakhir disimpan.</p>
+        {!backups ? <PageLoading /> : (
+          <ul className="mt-3 divide-y divide-neutral-100">
+            {backups.map((b) => (
+              <li key={b.id} className="flex items-center gap-2 py-2 text-xs">
+                <span className="flex-1 truncate font-mono">{b.filename}</span>
+                <span className="text-neutral-400">{Math.round(b.size / 1024)} KB</span>
+                <Button size="sm" variant="secondary" onClick={() => download(b)}>Unduh</Button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+      <section className="rounded-2xl border border-neutral-200 bg-white p-4">
+        <div className="flex items-center justify-between">
+          <h3 className="text-sm font-bold">Error klien</h3>
+          <Button size="sm" variant="secondary" onClick={clearErrors}>Bersihkan</Button>
+        </div>
+        {!errors ? <PageLoading /> : errors.length === 0 ? (
+          <p className="py-4 text-center text-xs text-neutral-400">Tidak ada error.</p>
+        ) : (
+          <ul className="mt-2 space-y-2">
+            {errors.slice(0, 20).map((e) => (
+              <li key={e.id} className="rounded-xl bg-neutral-50 p-2 text-xs">
+                <p className="font-semibold text-red-600">{e.message}</p>
+                <p className="text-neutral-400">{e.page} · {fmtTime(e.created_at)}</p>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </div>
+  );
+}
+
 export default function Admin() {
   const [configured, setConfigured] = useState(null);
   const [authed, setAuthed] = useState(!!getAdminToken());
@@ -976,6 +1125,8 @@ export default function Admin() {
     ["payments", "Transaksi", <Icon.Gem size={17} />],
     ["config", "Paket & Fitur", <Icon.Sliders size={17} />],
     ["payment", "Pembayaran", <Icon.Gift size={17} />],
+    ["coupons", "Kupon", <Icon.Ticket size={17} />],
+    ["system", "Sistem", <Icon.Settings size={17} />],
     ["security", "Keamanan", <Icon.Lock size={17} />],
   ];
 
@@ -1020,6 +1171,8 @@ export default function Admin() {
         {tab === "payments" && <Payments />}
         {tab === "config" && <Config />}
         {tab === "payment" && <PaymentConfig />}
+        {tab === "coupons" && <Coupons />}
+        {tab === "system" && <System />}
         {tab === "security" && <Security />}
       </main>
     </div>

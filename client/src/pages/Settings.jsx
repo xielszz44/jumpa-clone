@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { api } from "../lib/api.js";
 import { useAuth } from "../lib/auth.jsx";
 import { Icon } from "../components/Icons.jsx";
-import { Banner, Button, Field, inputCls } from "../components/ui.jsx";
+import { Banner, Button, ConfirmSheet, Field, inputCls } from "../components/ui.jsx";
 import { disablePush, enablePush, getPushStatus } from "../lib/push.js";
 import { getTheme, setTheme } from "../lib/theme.js";
 
@@ -16,7 +16,11 @@ const selectCls =
   "w-full appearance-none rounded-2xl border border-neutral-200 bg-white px-3 py-3 text-sm font-medium outline-none transition focus:border-brand-400 focus:ring-4 focus:ring-brand-100";
 
 export default function Settings() {
-  const { user, setUser } = useAuth();
+  const { user, setUser, logout } = useAuth();
+  const navigate = useNavigate();
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [delErr, setDelErr] = useState("");
+  const [delBusy, setDelBusy] = useState(false);
   const [blocks, setBlocks] = useState([]);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
@@ -215,6 +219,22 @@ export default function Settings() {
           </Button>
         </section>
 
+        <section className="rounded-2xl border border-red-200 bg-white p-4 shadow-sm">
+          <div className="flex items-center gap-2.5">
+            <span className="grid h-9 w-9 place-items-center rounded-xl bg-red-50 text-red-500">
+              <Icon.Trash size={18} />
+            </span>
+            <div>
+              <h2 className="text-sm font-bold">Hapus akun</h2>
+              <p className="text-xs text-neutral-500">Hapus permanen akun dan semua datamu.</p>
+            </div>
+          </div>
+          {delErr && <Banner tone="danger" icon={<Icon.X size={16} />} className="mt-3">{delErr}</Banner>}
+          <Button size="md" variant="danger" className="mt-3 w-full" onClick={() => setConfirmDelete(true)}>
+            Hapus akun saya
+          </Button>
+        </section>
+
         <section className="rounded-2xl border border-neutral-200/80 bg-white p-4 shadow-sm">
           <div className="flex items-center gap-2.5">
             <span className="grid h-9 w-9 place-items-center rounded-xl bg-neutral-100 text-neutral-600">
@@ -243,6 +263,29 @@ export default function Settings() {
           )}
         </section>
       </div>
+      <ConfirmSheet
+        open={confirmDelete}
+        title="Hapus akun?"
+        subtitle="Akun dan seluruh data akan hilang permanen."
+        confirmLabel={delBusy ? "Menghapus…" : "Ya, hapus akun"}
+        message="Semua obrolan, teman, koin, VIP, dan riwayat transaksi akan dihapus dan tidak bisa dikembalikan."
+        onClose={() => setConfirmDelete(false)}
+        onConfirm={async () => {
+          setDelBusy(true);
+          setDelErr("");
+          try {
+            await api("/me/account", { method: "DELETE" });
+            setConfirmDelete(false);
+            logout();
+            navigate("/");
+          } catch (e) {
+            setDelErr(e.message);
+            setConfirmDelete(false);
+          } finally {
+            setDelBusy(false);
+          }
+        }}
+      />
     </div>
   );
 }

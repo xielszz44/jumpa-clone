@@ -24,6 +24,17 @@ self.addEventListener("push", (event) => {
     event.waitUntil(self.registration.showNotification(title, options));
     return;
   }
+  if (data.type === "friend_message" || data.type === "friend_request") {
+    event.waitUntil(self.registration.showNotification(data.title || "NgobrolYuk", {
+      body: data.body || "",
+      icon: "/icon-192.png",
+      badge: "/icon-192.png",
+      tag: data.tag || "ngobrolyuk-msg",
+      renotify: true,
+      data: { url: data.url || "/teman" },
+    }));
+    return;
+  }
   if (data.type === "payment_owner" || data.type === "payment_user") {
     const title = data.title || "Transaksi baru";
     const options = {
