@@ -259,12 +259,30 @@ function Users() {
 function Reports() {
   const [reports, setReports] = useState(null);
   const [msg, setMsg] = useState("");
+  const [selectedReportId, setSelectedReportId] = useState(null);
   const load = () => adminApi("/admin/reports").then((d) => setReports(d.reports)).catch(() => {});
   useEffect(() => { load(); }, []);
 
   async function dismiss(id) {
     await adminApi(`/admin/reports/${id}`, { method: "DELETE" });
     setMsg("Laporan ditandai selesai.");
+    if (selectedReportId === id) setSelectedReportId(null);
+    load();
+  }
+
+  async function blockReported(report) {
+    const id = report?.reported?.id;
+    if (!id) return;
+    await adminApi(`/admin/users/${id}`, { method: "PATCH", body: { ban_days: 3650, ban_reason: "Diblokir dari laporan" } });
+    setMsg(`Pengguna #${id} diblokir.`);
+    load();
+  }
+
+  async function deleteReported(report) {
+    const id = report?.reported?.id;
+    if (!id) return;
+    await adminApi(`/admin/users/${id}`, { method: "DELETE" });
+    setMsg(`Akun #${id} dihapus.`);
     load();
   }
 
@@ -292,9 +310,17 @@ function Reports() {
               <p className="mt-1.5 rounded-xl bg-neutral-50 px-3 py-2 text-[13px] text-neutral-700">
                 {r.reason || <span className="text-neutral-400">Tanpa alasan tertulis</span>}
               </p>
-              <Button size="sm" variant="secondary" className="mt-2.5" onClick={() => dismiss(r.id)}>
-                Tandai selesai
-              </Button>
+              <div className="mt-2.5 flex flex-wrap gap-2">
+                <Button size="sm" variant="secondary" onClick={() => dismiss(r.id)}>
+                  Tandai selesai
+                </Button>
+                <Button size="sm" variant="danger" onClick={() => blockReported(r)}>
+                  Blokir Pengguna
+                </Button>
+                <Button size="sm" variant="danger" onClick={() => deleteReported(r)}>
+                  Hapus Akun Pelanggar
+                </Button>
+              </div>
             </li>
           ))}
         </ul>

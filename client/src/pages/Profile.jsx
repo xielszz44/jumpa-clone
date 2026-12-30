@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { api } from "../lib/api.js";
 import { useAuth } from "../lib/auth.jsx";
 import { Icon } from "../components/Icons.jsx";
+import InstallPrompt from "../components/InstallPrompt.jsx";
 import PhotoPicker from "../components/PhotoPicker.jsx";
 import { PageLoading } from "../components/ui.jsx";
 
@@ -41,6 +42,7 @@ export default function Profile() {
 
   return (
     <div className="pb-8">
+      <div className="px-5 pt-2"><InstallPrompt /></div>
       <header className="flex items-center justify-between px-4 pb-1 pt-4">
         <h1 className="text-[17px] font-bold tracking-tight">Profil</h1>
         <Link

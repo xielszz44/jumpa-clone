@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
 import { Icon } from "../components/Icons.jsx";
+import InstallPrompt from "../components/InstallPrompt.jsx";
 
 const FEATURES = [
   { icon: <Icon.Lock size={22} />, title: "Privasi dulu", desc: "Tanpa nama, tanpa foto. Partner cuma lihat gender dan umur." },
@@ -53,7 +54,8 @@ export default function Landing() {
           </div>
         </div>
 
-        <div className="mt-10 animate-fade-up">
+        <div className="mt-10 animate-fade-up space-y-3">
+          <InstallPrompt />
           <Link
             to="/masuk"
             className="flex h-14 w-full items-center justify-center gap-2 rounded-2xl bg-brand text-[15px] font-bold text-white shadow-float transition hover:bg-brand-600 active:scale-[0.99]"
