@@ -4,6 +4,7 @@ import { api } from "../lib/api.js";
 import { useAuth } from "../lib/auth.jsx";
 import { Icon } from "../components/Icons.jsx";
 import { Banner, Button, Field, inputCls } from "../components/ui.jsx";
+import { disablePush, enablePush, getPushStatus } from "../lib/push.js";
 
 const MONTHS = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
 function daysInMonth(year, month) {
@@ -19,6 +20,9 @@ export default function Settings() {
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [pushState, setPushState] = useState({ supported: true, enabled: false, subscribed: false, permission: "default", publicKey: "" });
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushMsg, setPushMsg] = useState("");
   const now = new Date();
   const init = user?.birth_date?.split("-").map(Number) || [2000, 1, 1];
   const [day, setDay] = useState(init[2] || 1);
@@ -27,7 +31,28 @@ export default function Settings() {
 
   useEffect(() => {
     api("/blocks").then((d) => setBlocks(d.blocks)).catch(() => {});
+    getPushStatus().then(setPushState).catch(() => {});
   }, []);
+
+  async function togglePush() {
+    setPushBusy(true);
+    setPushMsg("");
+    try {
+      if (pushState.subscribed) {
+        await disablePush();
+        setPushState((s) => ({ ...s, subscribed: false }));
+        setPushMsg("Notifikasi panggilan dimatikan.");
+      } else {
+        await enablePush(pushState.publicKey);
+        setPushState((s) => ({ ...s, subscribed: true, permission: "granted" }));
+        setPushMsg("Notifikasi panggilan aktif — panggilan tetap berbunyi walau aplikasi ditutup.");
+      }
+    } catch (err) {
+      setPushMsg(err.message || "Gagal mengubah notifikasi.");
+    } finally {
+      setPushBusy(false);
+    }
+  }
 
   const years = useMemo(() => Array.from({ length: 100 }, (_, i) => now.getFullYear() - i), [now]);
   const days = useMemo(() => Array.from({ length: daysInMonth(year, month) }, (_, i) => i + 1), [year, month]);
@@ -67,6 +92,53 @@ export default function Settings() {
       </header>
 
       <div className="space-y-4 px-5">
+        <section className="rounded-2xl border border-neutral-200/80 bg-white p-4 shadow-sm">
+          <div className="flex items-center gap-2.5">
+            <span className="grid h-9 w-9 place-items-center rounded-xl bg-green-50 text-green-600">
+              <Icon.Phone size={18} />
+            </span>
+            <div className="flex-1">
+              <h2 className="text-sm font-bold">Notifikasi panggilan teman</h2>
+              <p className="text-xs text-neutral-500">Bunyi walau aplikasi ditutup · tanpa VIP</p>
+            </div>
+            {pushState.subscribed && (
+              <span className="rounded-full bg-green-100 px-2 py-0.5 text-[10px] font-bold text-green-700">Aktif</span>
+            )}
+          </div>
+          <p className="mt-3 text-xs leading-relaxed text-neutral-600">
+            Aktifkan agar teman bisa membangunkan perangkatmu saat menelpon. Di iPhone, tambahkan aplikasi ke
+            <b> Layar Utama</b> (Add to Home Screen) terlebih dahulu agar notifikasi masuk bisa muncul.
+          </p>
+          {!pushState.supported && (
+            <Banner tone="danger" icon={<Icon.Info size={15} />} className="mt-3">
+              Browser ini belum mendukung notifikasi panggilan latar belakang.
+            </Banner>
+          )}
+          {pushState.enabled && !pushState.subscribed && pushState.permission === "denied" && (
+            <Banner tone="danger" icon={<Icon.Info size={15} />} className="mt-3">
+              Izin notifikasi diblokir. Aktifkan dari ikon gembok di address bar browser.
+            </Banner>
+          )}
+          {pushMsg && (
+            <Banner tone="neutral" icon={<Icon.Info size={15} />} className="mt-3">
+              {pushMsg}
+            </Banner>
+          )}
+          <Button
+            size="md"
+            variant={pushState.subscribed ? "secondary" : "primary"}
+            disabled={pushBusy || !pushState.supported || !pushState.enabled}
+            onClick={togglePush}
+            className="mt-3 w-full"
+          >
+            {pushBusy
+              ? "Memproses…"
+              : pushState.subscribed
+                ? "Matikan notifikasi panggilan"
+                : "Aktifkan notifikasi panggilan"}
+          </Button>
+        </section>
+
         <section className="rounded-2xl border border-neutral-200/80 bg-white p-4 shadow-sm">
           <div className="flex items-center gap-2.5">
             <span className="grid h-9 w-9 place-items-center rounded-xl bg-brand-50 text-brand">

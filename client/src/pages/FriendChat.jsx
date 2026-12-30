@@ -53,11 +53,21 @@ export default function FriendChat() {
       if (String(d.friend_id) !== String(id)) return;
       setMessages((prev) => (prev.some((m) => m.id === d.message.id) ? prev : [...prev, d.message]));
     };
+    const onRemoved = (d) => {
+      if (String(d.friend_id) === String(id)) navigate("/teman", { replace: true });
+    };
+    const onReconnect = () => {
+      api(`/friends/${id}`).catch(() => navigate("/teman", { replace: true }));
+    };
     s.on("friend:message", onMsg);
+    s.on("friend:removed", onRemoved);
+    s.on("connect", onReconnect);
     s.emit("friend:read", { friend_id: Number(id) });
     return () => {
       cancelled = true;
       s.off("friend:message", onMsg);
+      s.off("friend:removed", onRemoved);
+      s.off("connect", onReconnect);
     };
   }, [id, navigate]);
 

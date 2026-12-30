@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { connectSocket } from "../lib/socket.js";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../lib/api.js";
 import { useFriendCall } from "../lib/callContext.jsx";
@@ -20,10 +21,22 @@ export default function FriendProfile() {
   const [reason, setReason] = useState("");
 
   useEffect(() => {
-    api(`/friends/${id}`)
+    const load = () => api(`/friends/${id}`)
       .then((d) => setFriend(d.friend))
       .catch((e) => setError(e.message || "Profil tidak ditemukan."));
-  }, [id]);
+    load();
+    const s = connectSocket();
+    const onRemoved = (d) => {
+      if (String(d.friend_id) === String(id)) navigate("/teman", { replace: true });
+    };
+    const onReconnect = () => api(`/friends/${id}`).catch(() => navigate("/teman", { replace: true }));
+    s.on("friend:removed", onRemoved);
+    s.on("connect", onReconnect);
+    return () => {
+      s.off("friend:removed", onRemoved);
+      s.off("connect", onReconnect);
+    };
+  }, [id, navigate]);
 
   async function report() {
     setBusy(true);

@@ -94,21 +94,34 @@ export function CallProvider({ children }) {
     } catch {
       /* audio tidak tersedia, overlay tetap tampil */
     }
-    try {
-      if (typeof Notification !== "undefined" && Notification.permission === "granted") {
-        const n = new Notification(`Panggilan dari ${name}`, {
-          body: "Temanmu menghubungimu via suara di NgobrolYuk",
-          tag: "ngobrolyuk-friend-call",
-          requireInteraction: true,
-        });
-        n.onclick = () => {
-          window.focus();
-          n.close();
-        };
-      }
-    } catch {
-      /* notifikasi browser tidak didukung */
-    }
+    // Bila Web Push aktif, service worker yang menampilkan notifikasi (hindari dobel).
+    Promise.resolve()
+      .then(async () => {
+        if (!("serviceWorker" in navigator) || typeof Notification === "undefined") return false;
+        if (Notification.permission !== "granted") return false;
+        const reg = await navigator.serviceWorker.getRegistration();
+        const sub = await reg?.pushManager?.getSubscription();
+        return !!sub;
+      })
+      .catch(() => false)
+      .then((hasPush) => {
+        if (hasPush) return;
+        try {
+          if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+            const n = new Notification(`Panggilan dari ${name}`, {
+              body: "Temanmu menghubungimu via suara di NgobrolYuk",
+              tag: "ngobrolyuk-friend-call",
+              requireInteraction: true,
+            });
+            n.onclick = () => {
+              window.focus();
+              n.close();
+            };
+          }
+        } catch {
+          /* notifikasi browser tidak didukung */
+        }
+      });
   }, [stopRing]);
 
   const endCall = useCallback((reason) => {

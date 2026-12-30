@@ -10,6 +10,9 @@ import jwt from "jsonwebtoken";
 import db from "./db.js";
 import bcrypt from "bcryptjs";
 import { registerAdmin } from "./admin.js";
+import { createPush } from "./push.js";
+
+const push = createPush({ db });
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -159,6 +162,8 @@ app.use((req, res, next) => {
     "img-src 'self' data: blob:",
     "font-src 'self' data:",
     "connect-src 'self' ws: wss:",
+    "worker-src 'self'",
+    "manifest-src 'self'",
     "object-src 'none'",
     "base-uri 'self'",
     "frame-ancestors 'none'",
@@ -474,6 +479,8 @@ app.get("/api/config", (_req, res) => {
     demo_login: !!cfg.demo_login && ALLOW_DEMO_LOGIN,
     features: { match_call: !!cfg.match_call, filter: !!cfg.filter, photo: !!cfg.photo, image_chat: !!cfg.image_chat },
     payment_methods: (() => { const p = getPaymentConfig(); return p.gateway === "borderpay" && p.api_key ? p.methods : { qris: true, va: false }; })(),
+    vapid_public_key: push.publicKey,
+    push_enabled: push.enabled,
     app,
   });
 });
@@ -1083,7 +1090,7 @@ app.post("/api/friends/:id/block", auth, (req, res) => {
     req.user.id
   );
   endFriendCallBetween(req.user.id, id, "removed");
-  socketsOf(id).forEach((s) => s.emit("friend:removed", { friend_id: req.user.id }));
+  broadcastFriendRemoved(req.user.id, id);
   res.json({ ok: true });
 });
 
@@ -1096,7 +1103,7 @@ app.delete("/api/friends/:id", auth, (req, res) => {
     req.user.id
   );
   endFriendCallBetween(req.user.id, id, "removed");
-  socketsOf(id).forEach((s) => s.emit("friend:removed", { friend_id: req.user.id }));
+  broadcastFriendRemoved(req.user.id, id);
   res.json({ ok: true });
 });
 
@@ -1132,6 +1139,23 @@ app.post("/api/friends/:id/messages", auth, (req, res) => {
   const msg = { id: info.lastInsertRowid, mine: true, body: text, image, created_at: now };
   socketsOf(id).forEach((s) => s.emit("friend:message", { friend_id: req.user.id, message: { ...msg, mine: false } }));
   res.json({ message: msg });
+});
+
+/* ---------- Web Push subscription (notifikasi panggilan saat aplikasi ditutup) ---------- */
+app.get("/api/push/status", auth, (req, res) => {
+  res.json({ enabled: push.enabled, subscribed: push.countFor(req.user.id) > 0, public_key: push.publicKey });
+});
+
+app.post("/api/push/subscribe", auth, (req, res) => {
+  if (!push.enabled) return res.status(503).json({ error: "Web Push belum dikonfigurasi di server." });
+  const ok = push.subscribe(req.user.id, req.body?.subscription);
+  if (!ok) return res.status(400).json({ error: "Data subscription tidak valid." });
+  res.json({ ok: true });
+});
+
+app.post("/api/push/unsubscribe", auth, (req, res) => {
+  push.unsubscribe(req.user.id, req.body?.endpoint);
+  res.json({ ok: true });
 });
 
 /* ---------- realtime ---------- */
@@ -1170,6 +1194,13 @@ function socketsOf(uid) {
 }
 function activeChatCount() {
   return db.prepare("SELECT COUNT(*) AS c FROM pairs WHERE status = 'active'").get().c;
+}
+
+function broadcastFriendRemoved(a, b) {
+  // ke teman yang dihapus: friend_id = orang yang menghapus
+  socketsOf(b).forEach((s) => s.emit("friend:removed", { friend_id: a }));
+  // ke tab lain milik orang yang menghapus: friend_id = teman yang dihapus
+  socketsOf(a).forEach((s) => s.emit("friend:removed", { friend_id: b }));
 }
 
 function emitPresence() {
@@ -1397,13 +1428,24 @@ io.on("connection", (socket) => {
     const call_id = crypto.randomUUID();
     const timer = setTimeout(() => endFriendCall(call_id, "missed"), 60_000);
     friendCalls.set(call_id, { a: uid, b: fid, from: uid, to: fid, started_at: Date.now(), started: false, timer });
+    const callerName = caller.display_name || caller.username || `Pengguna #${uid}`;
     socketsOf(fid).forEach((s) => s.emit("friend:call-incoming", {
       call_id,
       from: uid,
-      name: caller.display_name || caller.username || `Pengguna #${uid}`,
+      name: callerName,
       photo: caller.photo || null,
     }));
     socketsOf(uid).forEach((s) => s.emit("friend:calling", { call_id, friend_id: fid }));
+    // notifikasi push agar panggilan tetap terdengar walau aplikasi ditutup
+    push.sendToUser(fid, {
+      type: "friend_call",
+      call_id,
+      from: uid,
+      name: callerName,
+      title: `Panggilan suara dari ${callerName}`,
+      body: "Ketuk untuk menerima atau menolak panggilan di NgobrolYuk",
+      url: `/teman/${uid}`,
+    }).catch(() => {});
   });
 
   socket.on("friend:call-answer", ({ call_id, accept }) => {

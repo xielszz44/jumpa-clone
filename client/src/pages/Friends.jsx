@@ -32,13 +32,18 @@ export default function Friends() {
     const onMsg = () => load();
     const onRemoved = () => load();
     const onCreated = () => load();
+    const onVisible = () => { if (!document.hidden) load(); };
     s.on("friend:message", onMsg);
     s.on("friend:removed", onRemoved);
     s.on("friend:created", onCreated);
+    s.on("connect", load);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       s.off("friend:message", onMsg);
       s.off("friend:removed", onRemoved);
       s.off("friend:created", onCreated);
+      s.off("connect", load);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, []);
 
