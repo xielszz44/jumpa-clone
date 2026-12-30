@@ -869,6 +869,87 @@ function Security() {
   );
 }
 
+function urlBase64ToUint8Array(base64String) {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const raw = atob(base64);
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+
+function AdminPushToggle() {
+  const [state, setState] = useState({ loaded: false, enabled: false, subscribed: false, publicKey: "", busy: false, msg: "", err: "" });
+
+  useEffect(() => {
+    adminApi("/admin/push/status")
+      .then(async (d) => {
+        let subscribed = d.subscribed;
+        if (d.enabled && "serviceWorker" in navigator && "PushManager" in window) {
+          const reg = await navigator.serviceWorker.ready;
+          const sub = await reg.pushManager.getSubscription();
+          subscribed = !!sub;
+        }
+        setState((s) => ({ ...s, loaded: true, enabled: d.enabled, subscribed, publicKey: d.public_key || "" }));
+      })
+      .catch(() => setState((s) => ({ ...s, loaded: true })));
+  }, []);
+
+  async function toggle() {
+    const { subscribed, publicKey } = state;
+    setState((s) => ({ ...s, busy: true, msg: "", err: "" }));
+    try {
+      if (!("serviceWorker" in navigator) || typeof Notification === "undefined") {
+        throw new Error("Browser ini tidak mendukung notifikasi push.");
+      }
+      if (!publicKey) throw new Error("Web Push belum aktif di server.");
+      let registered = false;
+      if (subscribed) {
+        const reg = await navigator.serviceWorker.ready;
+        const sub = await reg.pushManager.getSubscription();
+        if (sub) {
+          await adminApi("/admin/push/unsubscribe", { method: "POST", body: { endpoint: sub.endpoint } }).catch(() => {});
+          await sub.unsubscribe();
+        }
+      } else {
+        const perm = await Notification.requestPermission();
+        if (perm !== "granted") throw new Error("Izin notifikasi ditolak. Aktifkan dari pengaturan browser.");
+        const reg = await navigator.serviceWorker.ready;
+        let sub = await reg.pushManager.getSubscription();
+        if (!sub) {
+          sub = await reg.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: urlBase64ToUint8Array(publicKey),
+          });
+        }
+        await adminApi("/admin/push/subscribe", { method: "POST", body: { subscription: sub.toJSON() } });
+        registered = true;
+      }
+      setState((s) => ({ ...s, subscribed: !subscribed, msg: registered ? "Notifikasi owner aktif di perangkat ini." : "Notifikasi owner dimatikan." }));
+    } catch (e) {
+      setState((s) => ({ ...s, err: e.message }));
+    } finally {
+      setState((s) => ({ ...s, busy: false }));
+    }
+  }
+
+  if (!state.loaded || !state.enabled) return null;
+  return (
+    <div className="mx-auto max-w-3xl px-4 pb-2">
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-neutral-200 bg-white px-3 py-2 text-[12px]">
+        <span className="flex-1 font-semibold text-neutral-600">
+          Notifikasi transaksi ke perangkat ini: {state.subscribed ? "aktif" : "mati"}
+        </span>
+        <Button size="sm" variant={state.subscribed ? "secondary" : "primary"} onClick={toggle} disabled={state.busy}>
+          {state.busy ? "Memproses…" : state.subscribed ? "Matikan" : "Aktifkan notifikasi"}
+        </Button>
+        {state.msg && <span className="w-full text-emerald-600">{state.msg}</span>}
+        {state.err && <span className="w-full text-red-600">{state.err}</span>}
+      </div>
+    </div>
+  );
+}
+
 export default function Admin() {
   const [configured, setConfigured] = useState(null);
   const [authed, setAuthed] = useState(!!getAdminToken());
@@ -931,6 +1012,7 @@ export default function Admin() {
           ))}
         </nav>
       </header>
+      <div className="pt-3"><AdminPushToggle /></div>
       <main className="mx-auto max-w-3xl px-4 py-5 pb-16">
         {tab === "dash" && <Dashboard />}
         {tab === "users" && <Users />}

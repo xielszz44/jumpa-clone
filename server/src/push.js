@@ -40,9 +40,7 @@ export function createPush({ db }) {
     return db.prepare("SELECT COUNT(*) AS c FROM push_subscriptions WHERE user_id = ?").get(userId).c;
   }
 
-  async function sendToUser(userId, payload, { ttl = 60 } = {}) {
-    if (!enabled) return 0;
-    const rows = db.prepare("SELECT * FROM push_subscriptions WHERE user_id = ?").all(userId);
+  async function sendRows(rows, payload, ttl) {
     let sent = 0;
     for (const r of rows) {
       try {
@@ -53,12 +51,32 @@ export function createPush({ db }) {
         );
         sent += 1;
       } catch (e) {
-        if (e.statusCode === 404 || e.statusCode === 410) unsubscribe(userId, r.endpoint);
+        if (e.statusCode === 404 || e.statusCode === 410) unsubscribe(r.user_id, r.endpoint);
         else console.error("Web Push gagal:", e.statusCode || e.message);
       }
     }
     return sent;
   }
 
-  return { enabled, publicKey, subscribe, unsubscribe, countFor, sendToUser };
+  async function sendToUser(userId, payload, { ttl = 60 } = {}) {
+    if (!enabled) return 0;
+    const rows = db.prepare("SELECT * FROM push_subscriptions WHERE user_id = ?").all(userId);
+    return sendRows(rows, payload, ttl);
+  }
+
+  /* Notifikasi ke owner/admin: perangkat yang berlangganan dari panel admin
+     (user_id = 0) ditambah akun pengguna berflag is_admin. */
+  async function sendToAdmins(payload, { ttl = 3600 } = {}) {
+    if (!enabled) return 0;
+    const rows = db
+      .prepare(
+        `SELECT ps.* FROM push_subscriptions ps
+         LEFT JOIN users u ON u.id = ps.user_id
+         WHERE ps.user_id = 0 OR COALESCE(u.is_admin, 0) = 1`
+      )
+      .all();
+    return sendRows(rows, payload, ttl);
+  }
+
+  return { enabled, publicKey, subscribe, unsubscribe, countFor, sendToUser, sendToAdmins };
 }

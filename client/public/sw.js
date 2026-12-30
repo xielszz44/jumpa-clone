@@ -1,4 +1,4 @@
-/* NgobrolYuk service worker — notifikasi panggilan teman saat aplikasi ditutup */
+/* NgobrolYuk service worker — notifikasi panggilan teman & transaksi */
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
 
@@ -9,20 +9,34 @@ self.addEventListener("push", (event) => {
   } catch {
     return;
   }
-  if (data.type !== "friend_call") return;
-
-  const title = data.title || `Panggilan dari ${data.name || "Teman"}`;
-  const options = {
-    body: data.body || "Ketuk untuk menerima atau menolak panggilan suara",
-    icon: "/icon-192.png",
-    badge: "/icon-192.png",
-    tag: "ngobrolyuk-friend-call",
-    renotify: true,
-    requireInteraction: true,
-    vibrate: [250, 180, 250, 180, 250],
-    data: { url: data.url || "/teman" },
-  };
-  event.waitUntil(self.registration.showNotification(title, options));
+  if (data.type === "friend_call") {
+    const title = data.title || `Panggilan dari ${data.name || "Teman"}`;
+    const options = {
+      body: data.body || "Ketuk untuk menerima atau menolak panggilan suara",
+      icon: "/icon-192.png",
+      badge: "/icon-192.png",
+      tag: "ngobrolyuk-friend-call",
+      renotify: true,
+      requireInteraction: true,
+      vibrate: [250, 180, 250, 180, 250],
+      data: { url: data.url || "/teman" },
+    };
+    event.waitUntil(self.registration.showNotification(title, options));
+    return;
+  }
+  if (data.type === "payment_owner" || data.type === "payment_user") {
+    const title = data.title || "Transaksi baru";
+    const options = {
+      body: data.body || "",
+      icon: "/icon-192.png",
+      badge: "/icon-192.png",
+      tag: data.tag || "ngobrolyuk-payment",
+      renotify: true,
+      vibrate: [180, 120, 180],
+      data: { url: data.url || "/admin" },
+    };
+    event.waitUntil(self.registration.showNotification(title, options));
+  }
 });
 
 self.addEventListener("notificationclick", (event) => {

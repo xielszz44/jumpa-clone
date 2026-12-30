@@ -27,6 +27,7 @@ export function registerAdmin(ctx) {
     onlineUsers,
     waitingUsers,
     isVip,
+    push,
   } = ctx;
 
   const ADMIN_JWT_SECRET = crypto.createHash("sha256").update(`${JWT_SECRET}:admin:v2`).digest("hex");
@@ -144,6 +145,32 @@ export function registerAdmin(ctx) {
     logAction(req, "logout");
     res.json({ ok: true });
   });
+
+  /* ---------- notifikasi push owner/admin (perangkat panel admin, user_id = 0) ---------- */
+  app.get("/api/admin/push/status", adminAuth, (_req, res) => {
+    res.json({
+      enabled: !!push?.enabled,
+      public_key: push?.publicKey || "",
+      subscribed: push ? push.countFor(0) > 0 : false,
+    });
+  });
+
+  app.post("/api/admin/push/subscribe", adminAuth, (req, res) => {
+    if (!push?.enabled) return res.status(503).json({ error: "Web Push belum dikonfigurasi di server." });
+    const ok = push.subscribe(0, req.body?.subscription);
+    if (!ok) return res.status(400).json({ error: "Subscription push tidak valid." });
+    logAction(req, "push_subscribe", "perangkat owner");
+    res.status(201).json({ ok: true });
+  });
+
+  app.post("/api/admin/push/unsubscribe", adminAuth, (req, res) => {
+    push?.unsubscribe(0, req.body?.endpoint);
+    res.json({ ok: true });
+  });
+
+  function notifyBuyer(userId, title, body, url = "/vip") {
+    push?.sendToUser(userId, { type: "payment_user", title, body, url, tag: `ngobrolyuk-buyer-${Date.now()}` }).catch(() => {});
+  }
 
   /* ---------- dashboard ---------- */
   app.get("/api/admin/dashboard", adminAuth, (_req, res) => {
@@ -364,6 +391,9 @@ export function registerAdmin(ctx) {
     const row = db.prepare("SELECT * FROM payments WHERE id = ?").get(Number(req.params.id));
     if (!row) return res.status(404).json({ error: "Pembayaran tidak ditemukan." });
     const fresh = creditPayment(row, "admin");
+    if (fresh) {
+      notifyBuyer(row.user_id, "Pembayaran dikonfirmasi", `${row.coins} koin sudah masuk ke akunmu. Terima kasih!`, "/vip");
+    }
     logAction(req, "payment_confirm", `${row.reference_id} ${fresh ? "dikreditkan" : "sudah lunas"}`);
     res.json({ ok: true, credited: fresh, payment: { id: row.id, status: "paid" } });
   });
@@ -373,6 +403,7 @@ export function registerAdmin(ctx) {
     if (!row) return res.status(404).json({ error: "Pembayaran tidak ditemukan." });
     if (row.status === "paid") return res.status(409).json({ error: "Pembayaran sudah lunas." });
     db.prepare("UPDATE payments SET status = 'expired' WHERE id = ?").run(row.id);
+    notifyBuyer(row.user_id, "Pembayaran dibatalkan", `Transaksi ${row.reference_id} dibatalkan admin. Buat pembayaran baru bila mau top-up lagi.`, "/vip");
     logAction(req, "payment_cancel", row.reference_id);
     res.json({ ok: true });
   });
@@ -384,6 +415,7 @@ export function registerAdmin(ctx) {
     if (row.status === "paid") return res.status(409).json({ error: "Pembayaran sudah lunas." });
     const reason = clean(req.body?.reason || "Bukti transfer tidak valid.").slice(0, 200);
     db.prepare("UPDATE payments SET proof_url = '', proof_uploaded_at = 0, reject_reason = ? WHERE id = ?").run(reason, row.id);
+    notifyBuyer(row.user_id, "Bukti transfer ditolak", reason, `/bayar/${encodeURIComponent(row.reference_id)}`);
     logAction(req, "payment_proof_reject", `${row.reference_id}: ${reason}`);
     res.json({ ok: true });
   });

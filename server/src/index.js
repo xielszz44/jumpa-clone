@@ -108,12 +108,35 @@ async function borderpayTestKey(key) {
   return { ok: false, error: data.message || data.error || `HTTP ${res.status}` };
 }
 
+/* ---------- notifikasi push pembayaran ---------- */
+const fmtRp = (n) => `Rp${Number(n || 0).toLocaleString("id-ID")}`;
+function paymentUserLabel(userId) {
+  const u = userById(userId);
+  if (!u) return `User #${userId}`;
+  return u.username ? `@${u.username}` : u.display_name || u.email || `User #${userId}`;
+}
+/* Owner/admin diberi tahu tiap ada top-up (manual baru, bukti masuk, lunas).
+   Fire-and-forget: kegagalan push tidak boleh menggagalkan transaksi. */
+function notifyPaymentOwner(title, body, url = "/admin") {
+  push.sendToAdmins({ type: "payment_owner", title, body, url, tag: `ngobrolyuk-owner-${Date.now()}` }).catch(() => {});
+}
+function notifyPaymentUser(userId, title, body, url = "/vip") {
+  push.sendToUser(userId, { type: "payment_user", title, body, url, tag: `ngobrolyuk-buyer-${Date.now()}` }).catch(() => {});
+}
+
 // Kredit koin sekali saja (idempoten) setelah pembayaran lunas.
 function creditPayment(pay, source = "webhook") {
   const row = db.prepare("SELECT * FROM payments WHERE id = ?").get(pay.id);
   if (!row || row.credited) return false;
   db.prepare("UPDATE payments SET status = 'paid', paid_at = ?, credited = 1 WHERE id = ?").run(Date.now(), row.id);
   if (row.coins > 0) addCoins(row.user_id, row.coins, "topup", `Top-up ${row.coins} koin (${row.pack_id}, ${source})`);
+  if (source !== "admin") {
+    notifyPaymentOwner(
+      `Top-up lunas: ${row.coins} koin`,
+      `${paymentUserLabel(row.user_id)} \u00b7 ${fmtRp(row.amount)} \u00b7 ${row.reference_id}`
+    );
+  }
+  notifyPaymentUser(row.user_id, "Pembayaran lunas", `${row.coins} koin sudah masuk ke akunmu. Terima kasih!`, "/vip");
   return true;
 }
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
@@ -752,6 +775,10 @@ app.post("/api/vip/coins/buy", auth, async (req, res) => {
     db.prepare(
       "INSERT INTO payments (reference_id, user_id, kind, pack_id, coins, amount, status, method, created_at) VALUES (?, ?, 'coins', ?, ?, ?, 'pending', 'manual', ?)"
     ).run(reference, req.user.id, pack.id, pack.coins, amount, Date.now());
+    notifyPaymentOwner(
+      "Top-up manual baru",
+      `${paymentUserLabel(req.user.id)} \u00b7 ${pack.coins} koin \u00b7 ${fmtRp(amount)} \u00b7 menunggu bukti transfer`
+    );
     return res.json({
       ok: true,
       payment: {
@@ -864,6 +891,10 @@ app.post("/api/payments/:ref/proof", auth, (req, res) => {
   const note = clean(req.body?.note || "").slice(0, 200);
   db.prepare("UPDATE payments SET proof_url = ?, proof_note = ?, proof_uploaded_at = ?, reject_reason = '' WHERE id = ?").run(
     saved.url, note, Date.now(), row.id
+  );
+  notifyPaymentOwner(
+    "Bukti transfer perlu dikonfirmasi",
+    `${paymentUserLabel(row.user_id)} \u00b7 ${row.coins} koin \u00b7 ${fmtRp(row.amount)} \u00b7 ${ref}`
   );
   res.json({ ok: true, proof_url: saved.url, proof_note: note });
 });
@@ -1580,7 +1611,7 @@ const adminApi = registerAdmin({
   getPaymentConfig, setPaymentConfig,
   borderpayTestKey, borderpayStatus, creditPayment,
   addCoins, userById, publicMe, calcAge, clean,
-  onlineUsers, waitingUsers, isVip, saveDataUrl,
+  onlineUsers, waitingUsers, isVip, saveDataUrl, push,
 });
 
 server.listen(PORT, () => console.log(`NgobrolYuk server running on http://localhost:${PORT}`));
