@@ -138,22 +138,22 @@ export const Icon = {
     </Svg>
   ),
   MapPin: (p) => (
-    <S {...p}>
+    <Svg {...p}>
       <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z" />
       <circle cx="12" cy="10" r="3" />
-    </S>
+    </Svg>
   ),
   Bell: (p) => (
-    <S {...p}>
+    <Svg {...p}>
       <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
       <path d="M13.73 21a2 2 0 0 1-3.46 0" />
-    </S>
+    </Svg>
   ),
   Ticket: (p) => (
-    <S {...p}>
+    <Svg {...p}>
       <path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z" />
       <path d="M13 5v2M13 17v2M13 11v2" />
-    </S>
+    </Svg>
   ),
   Info: (p) => (
     <Svg {...p}>
