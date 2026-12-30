@@ -9,7 +9,7 @@ import { Banner, Button, PageLoading } from "../components/ui.jsx";
 
 const rupiah = (n) => `Rp${Number(n || 0).toLocaleString("id-ID")}`;
 
-function ProofForm({ payment, ref, onUploaded }) {
+function ProofForm({ payment, paymentRef, onUploaded }) {
   const [file, setFile] = useState(null);
   const [preview, setPreview] = useState("");
   const [note, setNote] = useState("");
@@ -36,7 +36,7 @@ function ProofForm({ payment, ref, onUploaded }) {
     setBusy(true);
     setError("");
     try {
-      const d = await api(`/payments/${encodeURIComponent(ref)}/proof`, { method: "POST", body: { image: file, note } });
+      const d = await api(`/payments/${encodeURIComponent(paymentRef)}/proof`, { method: "POST", body: { image: file, note } });
       setFile(null);
       setPreview("");
       setNote("");
@@ -266,7 +266,7 @@ export default function Payment() {
                 ) : (
                   <ProofForm
                     payment={payment}
-                    ref={ref}
+                    paymentRef={ref}
                     onUploaded={(d) => {
                       setPayment((cur) => ({ ...(cur || {}), proof_url: d.proof_url, proof_note: d.proof_note, proof_uploaded_at: Date.now(), reject_reason: "" }));
                       setJustUploaded(true);
