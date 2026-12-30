@@ -400,7 +400,6 @@ export function registerAdmin(ctx) {
       mode: p.mode,
       manual_enabled: !!p.manual_enabled,
       methods: p.methods,
-      usd_to_idr: p.usd_to_idr,
       borderpay_key_set: !!key,
       borderpay_key_hint: key ? `${key.slice(0, 6)}…${key.slice(-4)}` : "",
       borderpay_key_is_test: key.startsWith("bp_test_"),
@@ -430,7 +429,7 @@ export function registerAdmin(ctx) {
             label: clean(p.label || sid).slice(0, 30),
             days: Math.max(1, Math.min(365, Number(p.days) || 1)),
             price: Math.max(0, Math.floor(Number(p.price) || 0)),
-            price_usd: Math.max(0, Number(p.price_usd) || 0),
+            price_idr: p.price_idr ? Math.max(1000, Math.floor(Number(p.price_idr) || 0)) : undefined,
           };
         }
         setConfig("vip_plans", plans);
@@ -453,8 +452,7 @@ export function registerAdmin(ctx) {
             id,
             label: clean(p.label || "").slice(0, 30),
             coins: Math.max(1, Math.floor(Number(p.coins) || 1)),
-            price_usd: Math.max(0, Number(p.price_usd) || 0),
-            price_idr: p.price_idr ? Math.max(1000, Math.floor(Number(p.price_idr) || 0)) : undefined,
+            price_idr: Math.max(1000, Math.floor(Number(p.price_idr) || 0)),
           });
         }
         setConfig("coin_packs", packs);
@@ -503,7 +501,6 @@ export function registerAdmin(ctx) {
       else next.mode = b.mode;
     }
     if (b.manual_enabled !== undefined) next.manual_enabled = !!b.manual_enabled;
-    if (b.usd_to_idr !== undefined) next.usd_to_idr = Math.max(1000, Math.min(100000, Number(b.usd_to_idr) || cur.usd_to_idr));
     if (b.manual_note !== undefined) next.manual_note = clean(b.manual_note).slice(0, 300);
     if (b.manual_dana !== undefined) next.manual_dana = clean(b.manual_dana).slice(0, 60);
     if (b.manual_merchant !== undefined) next.manual_merchant = clean(b.manual_merchant).slice(0, 80);

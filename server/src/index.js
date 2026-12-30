@@ -36,12 +36,12 @@ const VIP_PLANS = {
   week: { id: "week", label: "7 Hari", days: 7, price: 700 },
   month: { id: "month", label: "30 Hari", days: 30, price: 2500 },
 };
-const VIP_PRICE_USD = { day: 0.49, week: 1.99, month: 5.99 };
+const VIP_PRICE_IDR = { day: 9_000, week: 39_000, month: 119_000 };
 const CHECKIN_REWARD = 20;
 const COIN_PACKS = {
-  small: { id: "small", coins: 100, price_usd: 1.49 },
-  medium: { id: "medium", coins: 500, price_usd: 5.99 },
-  large: { id: "large", coins: 1200, price_usd: 11.99 },
+  small: { id: "small", coins: 100, price_idr: 12_000 },
+  medium: { id: "medium", coins: 500, price_idr: 55_000 },
+  large: { id: "large", coins: 1200, price_idr: 99_000 },
 };
 const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
 
@@ -52,7 +52,6 @@ const DEFAULT_PAYMENT = {
   mode: "auto",
   manual_enabled: false,
   methods: { qris: true, va: false },
-  usd_to_idr: Number(process.env.USD_TO_IDR || 16000),
   api_key: process.env.BORDERPAY_API_KEY || "",
   webhook_token: process.env.BORDERPAY_WEBHOOK_TOKEN || "",
   manual_note: "",
@@ -60,7 +59,7 @@ const DEFAULT_PAYMENT = {
 
 function getPaymentConfig() {
   const stored = getConfig("payment");
-  return { ...DEFAULT_PAYMENT, ...(stored || {}) };
+  return { ...DEFAULT_PAYMENT, ...(stored || {} ) };
 }
 function setPaymentConfig(cfg) {
   setConfig("payment", cfg);
@@ -69,11 +68,6 @@ function setPaymentConfig(cfg) {
 function paymentActive() {
   const p = getPaymentConfig();
   return p.gateway === "borderpay" && !!p.api_key;
-}
-
-function rupiahFromUsd(usd, rate) {
-  const r = Number(rate || getPaymentConfig().usd_to_idr || 16000);
-  return Math.max(1000, Math.round((Number(usd || 0) * r) / 500) * 500);
 }
 
 async function borderpayCreate({ amount, method = "qris", bank_code, reference_id, return_url, customer_phone }) {
@@ -127,7 +121,7 @@ const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "";
 
 /* ---------- konfigurasi dinamis (bisa diubah dari panel admin) ---------- */
 const DEFAULT_CONFIG = {
-  vip_plans: Object.fromEntries(Object.entries(VIP_PLANS).map(([k, v]) => [k, { ...v, price_usd: VIP_PRICE_USD[k] }])),
+  vip_plans: Object.fromEntries(Object.entries(VIP_PLANS).map(([k, v]) => [k, { ...v, price_idr: VIP_PRICE_IDR[k] }])),
   coin_packs: Object.values(COIN_PACKS),
   checkin_reward: CHECKIN_REWARD,
   features: { match_call: true, filter: true, photo: true, image_chat: true, demo_login: ALLOW_DEMO_LOGIN },
@@ -686,7 +680,8 @@ app.post("/api/vip/coins/buy", auth, async (req, res) => {
   const pack = packs.find((p) => p.id === String(req.body?.pack || ""));
   if (!pack) return res.status(400).json({ error: "Paket koin tidak ditemukan." });
   const pay = getPaymentConfig();
-  const amount = pack.price_idr || rupiahFromUsd(pack.price_usd, pay.usd_to_idr);
+  const amount = Math.max(1000, Math.floor(Number(pack.price_idr) || 0));
+  if (!amount) return res.status(400).json({ error: "Harga paket koin belum diatur. Hubungi admin." });
   const reference = `COIN-${req.user.id}-${pack.id}-${Date.now()}`;
 
   /* Mode manual: buat tagihan menunggu konfirmasi admin */
@@ -1036,7 +1031,7 @@ app.get("/api/friends", auth, (req, res) => {
       const unread = db
         .prepare(
           `SELECT COUNT(*) AS c FROM friend_messages
-           WHERE (user_a = ? AND user_b = ?) OR (user_a = ? AND user_b = ?)
+           WHERE ((user_a = ? AND user_b = ?) OR (user_a = ? AND user_b = ?))
            AND sender_id = ? AND read_at IS NULL`
         )
         .get(req.user.id, r.friend_id, r.friend_id, req.user.id, r.friend_id).c;
@@ -1116,7 +1111,7 @@ app.get("/api/friends/:id/messages", auth, (req, res) => {
     )
     .all(req.user.id, id, id, req.user.id);
   db.prepare(
-    `UPDATE friend_messages SET read_at = ? WHERE (user_a = ? AND user_b = ?) OR (user_a = ? AND user_b = ?) AND sender_id = ? AND read_at IS NULL`
+    `UPDATE friend_messages SET read_at = ? WHERE ((user_a = ? AND user_b = ?) OR (user_a = ? AND user_b = ?)) AND sender_id = ? AND read_at IS NULL`
   ).run(Date.now(), req.user.id, id, id, req.user.id, id);
   res.json({ messages: rows.map((m) => ({ id: m.id, mine: m.sender_id === req.user.id, body: m.body, image: m.image || null, created_at: m.created_at })) });
 });
@@ -1401,7 +1396,7 @@ io.on("connection", (socket) => {
   socket.on("friend:read", ({ friend_id }) => {
     const fid = Number(friend_id);
     db.prepare(
-      `UPDATE friend_messages SET read_at = ? WHERE (user_a = ? AND user_b = ?) OR (user_a = ? AND user_b = ?) AND sender_id = ? AND read_at IS NULL`
+      `UPDATE friend_messages SET read_at = ? WHERE ((user_a = ? AND user_b = ?) OR (user_a = ? AND user_b = ?)) AND sender_id = ? AND read_at IS NULL`
     ).run(Date.now(), uid, fid, fid, uid, fid);
   });
 

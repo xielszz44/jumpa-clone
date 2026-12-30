@@ -10,6 +10,8 @@ function fmtDate(ts) {
   return new Date(ts).toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" });
 }
 
+const fmtRupiah = (n) => `Rp${Number(n || 0).toLocaleString("id-ID")}`;
+
 const PERKS = [
   { icon: <Icon.Search size={20} />, title: "Prioritas antrean", desc: "Kamu dipasangkan lebih cepat sebelum pengguna biasa." },
   { icon: <Icon.Chat size={20} />, title: "Match Call", desc: "Panggilan suara acak dengan sesama pengguna VIP." },
@@ -180,7 +182,12 @@ export default function Vip() {
                   <div className="min-w-0 flex-1">
                     <p className="text-sm font-bold">VIP {plan.label}</p>
                     <p className="text-xs text-neutral-500">
-                      {plan.price} koin <span className="text-neutral-300">·</span> ±${plan.price_usd}
+                      {plan.price} koin
+                      {plan.price_idr ? (
+                        <>
+                          <span className="text-neutral-300"> · </span>≈ {fmtRupiah(plan.price_idr)}
+                        </>
+                      ) : null}
                     </p>
                   </div>
                   <Button
@@ -214,7 +221,7 @@ export default function Vip() {
                 <span className="text-base font-black text-ink">{pack.coins}</span>
                 <span className="text-[11px] text-neutral-500">koin</span>
                 <span className="mt-0.5 rounded-full bg-brand-50 px-2 py-0.5 text-[11px] font-bold text-brand">
-                  {pack.price_idr ? `Rp${Number(pack.price_idr).toLocaleString("id-ID")}` : `$${pack.price_usd}`}
+                  {fmtRupiah(pack.price_idr)}
                 </span>
               </button>
             ))}

@@ -300,7 +300,7 @@ function Config() {
     let id = "paket";
     let n = 1;
     while (cfg.vip_plans[id]) id = `paket${++n}`;
-    upd({ vip_plans: { ...cfg.vip_plans, [id]: { id, label: "Paket Baru", days: 14, price: 1000, price_usd: 0 } } });
+    upd({ vip_plans: { ...cfg.vip_plans, [id]: { id, label: "Paket Baru", days: 14, price: 1000, price_idr: 15000 } } });
   };
   const removePlan = (id) => {
     if (Object.keys(cfg.vip_plans).length <= 1) { setErr("Minimal harus ada satu paket VIP."); return; }
@@ -313,7 +313,7 @@ function Config() {
     upd({
       coin_packs: [
         ...cfg.coin_packs,
-        { id: `pack-${Date.now().toString(36)}`, label: "Paket Baru", coins: 300, price_usd: 3.49, price_idr: 0 },
+        { id: `pack-${Date.now().toString(36)}`, label: "Paket Baru", coins: 300, price_idr: 25000 },
       ],
     });
   };
@@ -366,10 +366,11 @@ function Config() {
         <h3 className="text-sm font-bold">Paket VIP (harga dalam koin)</h3>
         <div className="mt-3 space-y-2.5">
           {Object.values(cfg.vip_plans).map((p) => (
-            <div key={p.id} className="grid grid-cols-[1fr_64px_84px_34px] items-center gap-2">
+            <div key={p.id} className="grid grid-cols-[1fr_56px_72px_84px_34px] items-center gap-2">
               <input value={p.label} onChange={(e) => updPlan(p.id, { label: e.target.value })} className={inputCls} placeholder="Nama paket" />
               <input type="number" min={1} value={p.days} onChange={(e) => updPlan(p.id, { days: Number(e.target.value) })} className={inputCls} title="hari" />
-              <input type="number" min={0} value={p.price} onChange={(e) => updPlan(p.id, { price: Number(e.target.value) })} className={inputCls} title="koin" />
+              <input type="number" min={0} value={p.price} onChange={(e) => updPlan(p.id, { price: Number(e.target.value) })} className={inputCls} title="harga koin" placeholder="koin" />
+              <input type="number" min={1000} step={1000} value={p.price_idr || ""} onChange={(e) => updPlan(p.id, { price_idr: Number(e.target.value) })} className={inputCls} title="Harga rupiah (referensi)" placeholder="Rp" />
               <button
                 type="button"
                 onClick={() => removePlan(p.id)}
@@ -385,7 +386,7 @@ function Config() {
         <Button type="button" size="sm" variant="secondary" className="mt-3" onClick={addPlan}>
           <Icon.UserPlus size={14} /> Tambah paket VIP
         </Button>
-        <p className="mt-1.5 text-xs text-neutral-400">Kolom: nama · hari · harga koin.</p>
+        <p className="mt-1.5 text-xs text-neutral-400">Kolom: nama · hari · harga koin · harga rupiah (referensi).</p>
       </section>
 
       <section className="rounded-2xl border border-neutral-200 bg-white p-4">
@@ -395,7 +396,7 @@ function Config() {
             <div key={p.id + i} className="grid grid-cols-[1fr_72px_78px_34px] items-center gap-2">
               <input value={p.label || ""} onChange={(e) => updPack(i, { label: e.target.value })} className={inputCls} placeholder="Nama paket" />
               <input type="number" min={1} value={p.coins} onChange={(e) => updPack(i, { coins: Number(e.target.value) })} className={inputCls} title="koin" />
-              <input type="number" min={0} step="0.01" value={p.price_usd} onChange={(e) => updPack(i, { price_usd: Number(e.target.value) })} className={inputCls} title="USD" />
+              <input type="number" min={1000} step={500} value={p.price_idr || ""} onChange={(e) => updPack(i, { price_idr: Number(e.target.value) })} className={inputCls} title="Harga rupiah" placeholder="Rp" />
               <button
                 type="button"
                 onClick={() => removePack(i)}
@@ -411,7 +412,7 @@ function Config() {
         <Button type="button" size="sm" variant="secondary" className="mt-3" onClick={addPack}>
           <Icon.UserPlus size={14} /> Tambah paket koin
         </Button>
-        <p className="mt-1.5 text-xs text-neutral-400">Kolom: nama · jumlah koin · harga USD (dikonversi ke rupiah untuk BorderPay). Tekan simpan agar berlaku.</p>
+        <p className="mt-1.5 text-xs text-neutral-400">Kolom: nama · jumlah koin · harga rupiah (Rp). Tekan simpan agar berlaku.</p>
       </section>
 
       <section className="rounded-2xl border border-neutral-200 bg-white p-4">
@@ -490,8 +491,7 @@ function PaymentConfig() {
         mode: form.mode,
         manual_enabled: !!form.manual_enabled,
         methods: form.methods,
-        usd_to_idr: Number(form.usd_to_idr) || 16000,
-        manual_note: form.manual_note || "",
+                manual_note: form.manual_note || "",
         manual_dana: form.manual_dana || "",
         manual_merchant: form.manual_merchant || "",
       };
@@ -642,9 +642,7 @@ function PaymentConfig() {
                 <input type="checkbox" checked={!!form.methods?.va} onChange={(e) => set({ methods: { ...form.methods, va: e.target.checked } })} className="h-4 w-4 accent-brand" />
               </label>
             </div>
-            <Field label="Kurs USD → IDR">
-              <input type="number" value={form.usd_to_idr || 16000} onChange={(e) => set({ usd_to_idr: Number(e.target.value) })} className={inputCls} />
-            </Field>
+            <p className="text-xs text-neutral-400">Harga paket koin dan VIP sudah dalam Rupiah — atur di tab Konfigurasi.</p>
           </div>
         </section>
       )}
