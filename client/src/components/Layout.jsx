@@ -89,7 +89,7 @@ export default function Layout() {
         {!isChat && (
           <nav className="safe-bottom flex gap-0.5 border-t border-neutral-100 bg-white px-1.5 pt-1.5">
             <NavItem to="/match" label="Anon" icon={<Icon.Spark size={20} />} />
-            <NavItem to="/call" label="Call" icon={<Icon.Phone size={20} />} />
+            <NavItem to="/dekat" label="Dekat" icon={<Icon.MapPin size={20} />} />
             <NavItem to="/vip" label="VIP" icon={<Icon.Star size={20} />} />
             <NavItem to="/teman" label="Teman" icon={<Icon.Users size={20} />} />
             <NavItem to="/profil" label="Profil" icon={<Icon.User size={20} />} />

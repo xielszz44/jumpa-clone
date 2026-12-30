@@ -631,5 +631,66 @@ export function registerAdmin(ctx) {
     res.json({ ok: true, message: "Password admin diganti. Semua sesi admin lain otomatis keluar." });
   });
 
+  /* ---------- kupon diskon ---------- */
+  app.get("/api/admin/coupons", adminAuth, (_req, res) => {
+    const rows = db.prepare("SELECT * FROM coupons ORDER BY id DESC LIMIT 200").all();
+    res.json({ coupons: rows });
+  });
+
+  app.post("/api/admin/coupons", adminAuth, (req, res) => {
+    const b = req.body || {};
+    const code = clean(b.code || "").toUpperCase().replace(/[^A-Z0-9_-]/g, "").slice(0, 24);
+    if (!code) return res.status(400).json({ error: "Kode kupon wajib diisi (huruf/angka)." });
+    if (db.prepare("SELECT 1 FROM coupons WHERE code = ?").get(code)) return res.status(409).json({ error: "Kode kupon sudah ada." });
+    const kind = b.kind === "fixed" ? "fixed" : "percent";
+    const value = Math.max(1, Math.floor(Number(b.value) || 0));
+    if (kind === "percent" && value > 90) return res.status(400).json({ error: "Diskon persen maksimal 90%." });
+    const maxUses = Math.max(0, Math.floor(Number(b.max_uses) || 0));
+    const minAmount = Math.max(0, Math.floor(Number(b.min_amount) || 0));
+    const expiresAt = b.expires_at ? Number(b.expires_at) : null;
+    const info = db.prepare(
+      "INSERT INTO coupons (code, kind, value, max_uses, used_count, min_amount, expires_at, active, created_at) VALUES (?, ?, ?, ?, 0, ?, ?, 1, ?)"
+    ).run(code, kind, value, maxUses, minAmount, expiresAt, Date.now());
+    logAction(req, "coupon_create", `${code} ${kind} ${value}`);
+    res.status(201).json({ ok: true, coupon: db.prepare("SELECT * FROM coupons WHERE id = ?").get(info.lastInsertRowid) });
+  });
+
+  app.patch("/api/admin/coupons/:id", adminAuth, (req, res) => {
+    const row = db.prepare("SELECT * FROM coupons WHERE id = ?").get(Number(req.params.id));
+    if (!row) return res.status(404).json({ error: "Kupon tidak ditemukan." });
+    if (req.body?.active !== undefined) {
+      db.prepare("UPDATE coupons SET active = ? WHERE id = ?").run(req.body.active ? 1 : 0, row.id);
+    }
+    logAction(req, "coupon_toggle", `${row.code} active=${req.body?.active ? 1 : 0}`);
+    res.json({ ok: true });
+  });
+
+  app.delete("/api/admin/coupons/:id", adminAuth, (req, res) => {
+    db.prepare("DELETE FROM coupons WHERE id = ?").run(Number(req.params.id));
+    res.json({ ok: true });
+  });
+
+  /* ---------- error klien ---------- */
+  app.get("/api/admin/client-errors", adminAuth, (_req, res) => {
+    const rows = db.prepare("SELECT * FROM client_errors ORDER BY id DESC LIMIT 100").all();
+    res.json({ errors: rows });
+  });
+  app.delete("/api/admin/client-errors", adminAuth, (_req, res) => {
+    db.prepare("DELETE FROM client_errors").run();
+    res.json({ ok: true });
+  });
+
+  /* ---------- backup database ---------- */
+  app.get("/api/admin/backups", adminAuth, (_req, res) => {
+    res.json({ backups: db.prepare("SELECT * FROM scheduled_backups ORDER BY id DESC LIMIT 30").all() });
+  });
+
+  app.post("/api/admin/backup", adminAuth, (req, res) => {
+    const result = ctx.createBackup ? ctx.createBackup("manual") : null;
+    if (!result) return res.status(500).json({ error: "Backup tidak tersedia." });
+    logAction(req, "backup", result.filename);
+    res.json({ ok: true, backup: result });
+  });
+
   return { adminAuth, adminConfigured };
 }

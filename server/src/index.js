@@ -35,8 +35,13 @@ const VIP_PLANS = {
   day: { id: "day", label: "1 Hari", days: 1, price: 150 },
   week: { id: "week", label: "7 Hari", days: 7, price: 700 },
   month: { id: "month", label: "30 Hari", days: 30, price: 2500 },
+  quarter: { id: "quarter", label: "3 Bulan", days: 90, price: 6500 },
 };
-const VIP_PRICE_IDR = { day: 9_000, week: 39_000, month: 119_000 };
+const VIP_PRICE_IDR = { day: 9_000, week: 39_000, month: 119_000, quarter: 299_000 };
+const CHECKIN_BONUS_STREAK7 = 200;
+const CHECKIN_BONUS_STREAK3 = 50;
+const REFERRAL_INVITER_REWARD = 100;
+const REFERRAL_INVITEE_REWARD = 50;
 const CHECKIN_REWARD = 20;
 const COIN_PACKS = {
   small: { id: "small", coins: 100, price_idr: 12_000 },
@@ -177,6 +182,7 @@ function migrateConfigToIdr() {
         if (!copy.price_idr) { copy.price_idr = VIP_PRICE_IDR[id] || VIP_PRICE_IDR.day; changed = true; }
         out[id] = copy;
       }
+      if (!out.quarter) { out.quarter = { id: "quarter", label: "3 Bulan", days: 90, price: 6500, price_idr: VIP_PRICE_IDR.quarter }; changed = true; }
       if (changed) setConfig("vip_plans", out);
     }
     const packs = getConfig("coin_packs");
@@ -204,7 +210,7 @@ app.use((req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "DENY");
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
-  res.setHeader("Permissions-Policy", "camera=(self), microphone=(self), geolocation=()");
+  res.setHeader("Permissions-Policy", "camera=(self), microphone=(self), geolocation=(self)");
   res.setHeader("Content-Security-Policy", [
     "default-src 'self'",
     "script-src 'self'",
@@ -227,6 +233,48 @@ app.use(express.json({ limit: "8mb" }));
 /* ---------- upload gambar ---------- */
 const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(process.env.DATA_DIR || path.join(__dirname, ".."), "uploads");
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+
+/* ---------- backup SQLite (harian + manual dari panel admin) ---------- */
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, "..");
+const BACKUP_DIR = process.env.BACKUP_DIR || path.join(DATA_DIR, "backups");
+fs.mkdirSync(BACKUP_DIR, { recursive: true });
+function createBackup(reason = "manual") {
+  try {
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const filename = `data-${reason}-${stamp}.db`;
+    const dest = path.join(BACKUP_DIR, filename);
+    const src = path.join(DATA_DIR, "data.db");
+    if (fs.existsSync(src)) fs.copyFileSync(src, dest);
+    else return null;
+    const size = fs.statSync(dest).size;
+    const info = db.prepare("INSERT INTO scheduled_backups (filename, size, created_at) VALUES (?, ?, ?)").run(filename, size, Date.now());
+    // simpan 14 backup terakhir saja
+    const olds = db.prepare("SELECT * FROM scheduled_backups ORDER BY id DESC LIMIT -1 OFFSET 14").all();
+    for (const o of olds) {
+      try { fs.unlinkSync(path.join(BACKUP_DIR, o.filename)); } catch {}
+      db.prepare("DELETE FROM scheduled_backups WHERE id = ?").run(o.id);
+    }
+    return { id: info.lastInsertRowid, filename, size, created_at: Date.now(), reason };
+  } catch (e) {
+    console.error("Backup gagal:", e.message);
+    return null;
+  }
+}
+app.get("/api/admin/backups/:id/download", (req, res, next) => {
+  const h = req.headers.authorization || "";
+  const token = h.startsWith("Bearer ") ? h.slice(7) : String(req.query.token || "");
+  try {
+    const p = jwt.verify(token, crypto.createHash("sha256").update(`${JWT_SECRET}:admin:v2`).digest("hex"));
+    if (!p.admin) throw new Error("not admin");
+  } catch {
+    return res.status(401).json({ error: "invalid token" });
+  }
+  const row = db.prepare("SELECT * FROM scheduled_backups WHERE id = ?").get(Number(req.params.id));
+  if (!row) return res.status(404).json({ error: "Backup tidak ditemukan." });
+  const file = path.join(BACKUP_DIR, row.filename);
+  if (!fs.existsSync(file)) return res.status(404).json({ error: "File backup tidak ada." });
+  res.download(file, row.filename);
+});
 app.use("/uploads", express.static(UPLOAD_DIR, { maxAge: "30d", immutable: true }));
 
 const IMG_MIME = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif" };
@@ -291,6 +339,57 @@ function todayKey() {
   return new Date().toISOString().slice(0, 10);
 }
 
+function haversineKm(aLat, aLon, bLat, bLon) {
+  if (aLat == null || aLon == null || bLat == null || bLon == null) return null;
+  const R = 6371;
+  const dLat = ((bLat - aLat) * Math.PI) / 180;
+  const dLon = ((bLon - aLon) * Math.PI) / 180;
+  const la1 = (aLat * Math.PI) / 180;
+  const la2 = (bLat * Math.PI) / 180;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(la1) * Math.cos(la2) * Math.sin(dLon / 2) ** 2;
+  return Math.round(2 * R * Math.asin(Math.sqrt(h)) * 10) / 10;
+}
+/* Jarak antar dua user (km, 1 desimal). Null bila salah satu tak punya lokasi. */
+function distanceKm(a, b) {
+  if (!a || !b) return null;
+  return haversineKm(a.latitude, a.longitude, b.latitude, b.longitude);
+}
+function fmtDistance(km) {
+  if (km == null) return null;
+  if (km < 1) return "< 1 km";
+  if (km < 10) return `${km} km`;
+  return `${Math.round(km)} km`;
+}
+
+function isMuted(userId, friendId) {
+  return !!db.prepare("SELECT 1 FROM friend_mutes WHERE user_id = ? AND friend_id = ?").get(userId, friendId);
+}
+function yesterdayKey(from = new Date()) {
+  const d = new Date(from);
+  d.setDate(d.getDate() - 1);
+  return d.toISOString().slice(0, 10);
+}
+function roundCoord(v) {
+  return Math.round(Number(v) * 1000) / 1000;
+}
+function applyCoupon(code, amount, userId) {
+  const c = db.prepare("SELECT * FROM coupons WHERE code = ?").get(String(code || "").trim().toUpperCase());
+  if (!c) return { error: "Kode kupon tidak ditemukan." };
+  if (!c.active) return { error: "Kode kupon tidak aktif." };
+  if (c.expires_at && c.expires_at < Date.now()) return { error: "Kode kupon sudah kedaluwarsa." };
+  if (c.max_uses > 0 && c.used_count >= c.max_uses) return { error: "Kode kupon sudah habis." };
+  if (amount < (c.min_amount || 0)) return { error: `Kupon berlaku untuk pembelian minimal ${fmtRp(c.min_amount)}.` };
+  const already = db.prepare("SELECT 1 FROM coupon_redemptions WHERE coupon_id = ? AND user_id = ?").get(c.id, userId);
+  if (already) return { error: "Kupon ini sudah pernah kamu pakai." };
+  let discount = c.kind === "percent" ? Math.floor((amount * c.value) / 100) : Number(c.value || 0);
+  discount = Math.max(1, Math.min(discount, amount - 1000));
+  return { coupon: c, discount, final: amount - discount };
+}
+function redeemCoupon(coupon, userId) {
+  db.prepare("UPDATE coupons SET used_count = used_count + 1 WHERE id = ?").run(coupon.id);
+  db.prepare("INSERT INTO coupon_redemptions (coupon_id, user_id, payment_id, created_at) VALUES (?, ?, NULL, ?)").run(coupon.id, userId, Date.now());
+}
+
 function addCoins(userId, amount, kind, note = "") {
   db.prepare("UPDATE users SET coins = MAX(0, coins + ?) WHERE id = ?").run(amount, userId);
   db.prepare("INSERT INTO coin_transactions (user_id, amount, kind, note, created_at) VALUES (?, ?, ?, ?, ?)").run(
@@ -318,7 +417,12 @@ function publicMe(u) {
     coins: u.coins || 0,
     vip,
     vip_until: vip ? u.vip_until : null,
-    preferences: { gender_filter: u.gender_filter || "any", min_age: u.min_age, max_age: u.max_age },
+    preferences: { gender_filter: u.gender_filter || "any", min_age: u.min_age, max_age: u.max_age, max_distance_km: u.max_distance_km || 0 },
+    location: u.latitude != null && u.longitude != null ? { latitude: u.latitude, longitude: u.longitude, city: u.city || "", updated_at: u.location_updated_at || null } : null,
+    referral_code: u.referral_code || referralCodeOf(u),
+    referred_by: u.referred_by || null,
+    checkin_streak: u.checkin_streak || 0,
+    longest_streak: u.longest_streak || 0,
     onboarding: {
       required: !u.birth_date || !u.gender,
       missing: [!u.birth_date && "birth_date", !u.gender && "gender"].filter(Boolean),
@@ -330,7 +434,13 @@ function publicPartner(u) {
   return { gender: u.gender, gender_label: GENDER_LABEL[u.gender] || "Anonim", age: calcAge(u.birth_date), label: anonLabel(u) };
 }
 
-function publicFriend(u, online = false) {
+function referralCodeOf(u) {
+  if (u.referral_code) return u.referral_code;
+  const code = `NG${String(u.id).padStart(4, "0")}${(u.username || "X").slice(0, 2).toUpperCase()}`;
+  try { db.prepare("UPDATE users SET referral_code = ? WHERE id = ?").run(code, u.id); } catch {}
+  return code;
+}
+function publicFriend(u, online = false, me = null) {
   return {
     id: u.id,
     username: u.username || "",
@@ -344,6 +454,9 @@ function publicFriend(u, online = false) {
     vip: isVip(u),
     online,
     created_at: u.created_at,
+    city: u.city || "",
+    distance_km: me ? distanceKm(me, u) : null,
+    distance_label: me ? fmtDistance(distanceKm(me, u)) : null,
   };
 }
 
@@ -404,6 +517,7 @@ function preferencesOf(u) {
     gender_filter: u.gender_filter || "any",
     min_age: u.min_age || 18,
     max_age: u.max_age || 99,
+    max_distance_km: u.max_distance_km || 0,
   };
 }
 
@@ -433,10 +547,12 @@ function pairView(p, me) {
   const msgCount = db.prepare("SELECT COUNT(*) AS c FROM messages WHERE pair_id = ?").get(p.id).c;
   const endedAt = p.ended_at || null;
   const duration = Math.max(0, Math.round(((endedAt || Date.now()) - p.started_at) / 1000));
+  const meUser = userById(me);
+  const distKm = distanceKm(meUser, other);
   return {
     pair_id: p.id,
     kind: p.kind || "anon",
-    partner: publicPartner(other),
+    partner: { ...publicPartner(other), distance_km: distKm, distance_label: fmtDistance(distKm), city: other?.city || "" },
     started_at: p.started_at,
     end_allowed_at: p.started_at + MIN_END_AFTER_MS,
     friend_request: friendRequest,
@@ -702,6 +818,10 @@ app.patch("/api/me", auth, (req, res) => {
   if (bio !== undefined) {
     db.prepare("UPDATE users SET bio = ? WHERE id = ?").run(clean(bio).slice(0, 256), cur.id);
   }
+  const city = req.body?.city;
+  if (city !== undefined) {
+    db.prepare("UPDATE users SET city = ? WHERE id = ?").run(clean(city).slice(0, 60), cur.id);
+  }
   res.json({ user: publicMe(userById(cur.id)) });
 });
 
@@ -721,12 +841,152 @@ app.put("/api/anon/preferences", auth, (req, res) => {
     });
   }
   const pref = preferencesOf(cur);
-  const { gender_filter, min_age, max_age } = req.body || {};
+  const { gender_filter, min_age, max_age, max_distance_km } = req.body || {};
   const gf = ["any", "F", "M"].includes(gender_filter) ? gender_filter : pref.gender_filter;
   const min = Number.isInteger(min_age) ? Math.min(99, Math.max(18, min_age)) : pref.min_age;
   const max = Number.isInteger(max_age) ? Math.min(99, Math.max(min, max_age)) : Math.max(min, pref.max_age);
-  db.prepare("UPDATE users SET gender_filter = ?, min_age = ?, max_age = ? WHERE id = ?").run(gf, min, max, cur.id);
-  res.json({ preferences: { gender_filter: gf, min_age: min, max_age: max } });
+  const md = Number.isFinite(Number(max_distance_km)) ? Math.max(0, Math.min(500, Math.round(Number(max_distance_km)))) : pref.max_distance_km;
+  db.prepare("UPDATE users SET gender_filter = ?, min_age = ?, max_age = ?, max_distance_km = ? WHERE id = ?").run(gf, min, max, md, cur.id);
+  res.json({ preferences: { gender_filter: gf, min_age: min, max_age: max, max_distance_km: md } });
+});
+
+/* ---------- lokasi ---------- */
+app.put("/api/me/location", auth, (req, res) => {
+  const lat = Number(req.body?.latitude);
+  const lon = Number(req.body?.longitude);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+    return res.status(400).json({ error: "Koordinat lokasi tidak valid." });
+  }
+  const city = clean(req.body?.city || "").slice(0, 60);
+  db.prepare("UPDATE users SET latitude = ?, longitude = ?, city = ?, location_updated_at = ? WHERE id = ?")
+    .run(roundCoord(lat), roundCoord(lon), city, Date.now(), req.user.id);
+  res.json({ user: publicMe(userById(req.user.id)) });
+});
+
+app.delete("/api/me/location", auth, (req, res) => {
+  db.prepare("UPDATE users SET latitude = NULL, longitude = NULL, location_updated_at = NULL WHERE id = ?").run(req.user.id);
+  res.json({ user: publicMe(userById(req.user.id)) });
+});
+
+/* Teman terdekat (yang punya lokasi), urut jarak naik. */
+app.get("/api/friends/nearby", auth, (req, res) => {
+  const me = userById(req.user.id);
+  if (!me || me.latitude == null || me.longitude == null) {
+    return res.status(400).json({ error: "Aktifkan lokasi dulu untuk melihat yang terdekat.", code: "no_location" });
+  }
+  const rows = db.prepare("SELECT friend_id FROM friends WHERE user_id = ?").all(req.user.id);
+  const out = rows
+    .map((r) => {
+      const u = userById(r.friend_id);
+      if (!u || u.latitude == null || u.longitude == null) return null;
+      const km = distanceKm(me, u);
+      const fr = db.prepare(
+        `SELECT COUNT(*) AS c FROM friend_messages WHERE ((user_a = ? AND user_b = ?) OR (user_a = ? AND user_b = ?)) AND sender_id = ? AND read_at IS NULL`
+      ).get(req.user.id, u.id, u.id, req.user.id, u.id).c;
+      return {
+        user_id: u.id,
+        online: onlineUsers.has(u.id),
+        unread_count: fr,
+        distance_km: km,
+        distance_label: fmtDistance(km),
+        profile: publicFriend(u, onlineUsers.has(u.id), me),
+      };
+    })
+    .filter(Boolean)
+    .sort((x, y) => x.distance_km - y.distance_km);
+  res.json({ friends: out });
+});
+
+/* ---------- referral ---------- */
+app.get("/api/referral", auth, (req, res) => {
+  const me = userById(req.user.id);
+  const code = referralCodeOf(me);
+  const invited = db.prepare("SELECT COUNT(*) AS c FROM users WHERE referred_by = ?").get(me.id).c;
+  const earned = db.prepare("SELECT COALESCE(SUM(amount),0) AS s FROM coin_transactions WHERE user_id = ? AND kind = 'referral'").get(me.id).s;
+  res.json({ code, invited_count: invited, earned, referred_by: me.referred_by || null });
+});
+
+app.post("/api/referral/redeem", auth, (req, res) => {
+  const me = userById(req.user.id);
+  if (me.referred_by) return res.status(409).json({ error: "Kamu sudah memakai kode undangan." });
+  const code = String(req.body?.code || "").trim().toUpperCase();
+  if (!code) return res.status(400).json({ error: "Masukkan kode undangan." });
+  const inviter = db.prepare("SELECT * FROM users WHERE referral_code = ?").get(code);
+  if (!inviter) return res.status(404).json({ error: "Kode undangan tidak ditemukan." });
+  if (inviter.id === me.id) return res.status(400).json({ error: "Tidak bisa memakai kode sendiri." });
+  db.prepare("UPDATE users SET referred_by = ? WHERE id = ?").run(inviter.id, me.id);
+  addCoins(me.id, REFERRAL_INVITEE_REWARD, "referral", `Bonus memakai kode undangan ${inviter.username || inviter.id}`);
+  addCoins(inviter.id, REFERRAL_INVITER_REWARD, "referral", `Undang teman: ${me.username || me.id}`);
+  push.sendToUser(inviter.id, { type: "payment_user", title: "Teman baru bergabung", body: `Kamu dapat +${REFERRAL_INVITER_REWARD} koin dari undanganmu.` }).catch(() => {});
+  res.json({ ok: true, reward: REFERRAL_INVITEE_REWARD, user: publicMe(userById(me.id)) });
+});
+
+/* ---------- riwayat ---------- */
+app.get("/api/me/transactions", auth, (req, res) => {
+  const limit = Math.min(100, Number(req.query.limit || 50));
+  const coinTx = db.prepare("SELECT * FROM coin_transactions WHERE user_id = ? ORDER BY id DESC LIMIT ?").all(req.user.id, limit);
+  const payments = db
+    .prepare("SELECT id, reference_id, kind, pack_id, coins, amount, status, method, proof_url, reject_reason, paid_at, created_at FROM payments WHERE user_id = ? ORDER BY id DESC LIMIT ?")
+    .all(req.user.id, limit);
+  res.json({
+    coins: coinTx.map((t) => ({ id: t.id, amount: t.amount, kind: t.kind, note: t.note, created_at: t.created_at })),
+    payments: payments.map((p) => ({ ...p, proof_url: p.proof_url || "", reject_reason: p.reject_reason || "" })),
+  });
+});
+
+/* ---------- kupon ---------- */
+app.post("/api/coupons/validate", auth, (req, res) => {
+  const packs = getConfig("coin_packs") || DEFAULT_CONFIG.coin_packs;
+  const pack = packs.find((p) => p.id === String(req.body?.pack || ""));
+  if (!pack) return res.status(400).json({ error: "Paket koin tidak ditemukan." });
+  const amount = Math.max(1000, Math.floor(Number(pack.price_idr) || 0));
+  const r = applyCoupon(req.body?.code, amount, req.user.id);
+  if (r.error) return res.status(400).json({ error: r.error });
+  res.json({ ok: true, discount: r.discount, final: r.final, code: r.coupon.code, kind: r.coupon.kind, value: r.coupon.value });
+});
+
+/* ---------- hapus akun mandiri ---------- */
+app.delete("/api/me/account", auth, (req, res) => {
+  const id = req.user.id;
+  const u = userById(id);
+  if (!u) return res.status(404).json({ error: "Pengguna tidak ditemukan." });
+  if (u.is_admin) return res.status(403).json({ error: "Akun admin tidak bisa dihapus dari sini." });
+  try {
+    db.exec("BEGIN");
+    db.prepare("DELETE FROM friend_requests WHERE from_id = ? OR to_id = ? OR pair_id IN (SELECT id FROM pairs WHERE user_a = ? OR user_b = ?)").run(id, id, id, id);
+    db.prepare("DELETE FROM messages WHERE pair_id IN (SELECT id FROM pairs WHERE user_a = ? OR user_b = ?) OR sender_id = ?").run(id, id, id);
+    db.prepare("DELETE FROM pairs WHERE user_a = ? OR user_b = ?").run(id, id);
+    db.prepare("DELETE FROM friends WHERE user_id = ? OR friend_id = ?").run(id, id);
+    db.prepare("DELETE FROM friend_messages WHERE user_a = ? OR user_b = ? OR sender_id = ?").run(id, id, id);
+    db.prepare("DELETE FROM blocks WHERE blocker_id = ? OR blocked_id = ?").run(id, id);
+    db.prepare("DELETE FROM friend_mutes WHERE user_id = ? OR friend_id = ?").run(id, id);
+    db.prepare("DELETE FROM reports WHERE reporter_id = ? OR reported_id = ?").run(id, id);
+    db.prepare("DELETE FROM coin_transactions WHERE user_id = ?").run(id);
+    db.prepare("DELETE FROM coupon_redemptions WHERE user_id = ?").run(id);
+    db.prepare("DELETE FROM payments WHERE user_id = ?").run(id);
+    db.prepare("DELETE FROM push_subscriptions WHERE user_id = ?").run(id);
+    db.prepare("UPDATE users SET referred_by = NULL WHERE referred_by = ?").run(id);
+    db.prepare("DELETE FROM users WHERE id = ?").run(id);
+    db.exec("COMMIT");
+  } catch (e) {
+    try { db.exec("ROLLBACK"); } catch {}
+    return res.status(500).json({ error: e.message || "Gagal menghapus akun." });
+  }
+  res.json({ ok: true });
+});
+
+/* ---------- error log klien ---------- */
+app.post("/api/client-errors", (req, res) => {
+  let userId = null;
+  const h = req.headers.authorization || "";
+  const token = h.startsWith("Bearer ") ? h.slice(7) : null;
+  if (token) { try { userId = jwt.verify(token, JWT_SECRET).id || null; } catch {} }
+  const message = String(req.body?.message || "").slice(0, 500);
+  if (!message) return res.json({ ok: true });
+  db.prepare("INSERT INTO client_errors (user_id, message, stack, page, created_at) VALUES (?, ?, ?, ?, ?)").run(
+    userId, message, String(req.body?.stack || "").slice(0, 2000), String(req.body?.page || "").slice(0, 300), Date.now()
+  );
+  res.json({ ok: true });
 });
 
 /* ---------- VIP, koin, upload foto ---------- */
@@ -740,6 +1000,10 @@ app.get("/api/vip", auth, (req, res) => {
     coin_packs: getConfig("coin_packs") || DEFAULT_CONFIG.coin_packs,
     checkin_reward: getConfig("checkin_reward") || DEFAULT_CONFIG.checkin_reward,
     checked_in_today: u.last_checkin_day === todayKey(),
+    checkin_streak: u.last_checkin_day === todayKey() || u.last_checkin_day === yesterdayKey() ? u.checkin_streak || 0 : 0,
+    longest_streak: u.longest_streak || 0,
+    streak_bonus_3: CHECKIN_BONUS_STREAK3,
+    streak_bonus_7: CHECKIN_BONUS_STREAK7,
     vip_perks: {
       queue_priority: true,
       match_call: true,
@@ -754,10 +1018,16 @@ app.post("/api/vip/checkin", auth, (req, res) => {
   if (u.last_checkin_day === today) {
     return res.status(409).json({ error: "Kamu sudah check-in hari ini. Coba lagi besok.", code: "already_checked_in" });
   }
-  db.prepare("UPDATE users SET last_checkin_day = ? WHERE id = ?").run(today, u.id);
   const reward = getConfig("checkin_reward") || DEFAULT_CONFIG.checkin_reward;
+  const streak = u.last_checkin_day === yesterdayKey() ? (u.checkin_streak || 0) + 1 : 1;
+  const longest = Math.max(u.longest_streak || 0, streak);
+  db.prepare("UPDATE users SET last_checkin_day = ?, checkin_streak = ?, longest_streak = ? WHERE id = ?").run(today, streak, longest, u.id);
   addCoins(u.id, reward, "checkin", "Hadiah check-in harian");
-  res.json({ ok: true, reward, user: publicMe(userById(u.id)) });
+  let bonus = 0;
+  if (streak === 3) bonus = CHECKIN_BONUS_STREAK3;
+  if (streak > 0 && streak % 7 === 0) bonus = CHECKIN_BONUS_STREAK7;
+  if (bonus > 0) addCoins(u.id, bonus, "checkin_bonus", `Bonus streak ${streak} hari`);
+  res.json({ ok: true, reward: reward + bonus, base_reward: reward, bonus, streak, longest_streak: longest, user: publicMe(userById(u.id)) });
 });
 
 app.post("/api/vip/coins/buy", auth, async (req, res) => {
@@ -767,6 +1037,12 @@ app.post("/api/vip/coins/buy", auth, async (req, res) => {
   const pay = getPaymentConfig();
   const amount = Math.max(1000, Math.floor(Number(pack.price_idr) || 0));
   if (!amount) return res.status(400).json({ error: "Harga paket koin belum diatur. Hubungi admin." });
+  let couponApplied = null;
+  if (req.body?.coupon_code) {
+    const cr = applyCoupon(req.body.coupon_code, amount, req.user.id);
+    if (cr.error) return res.status(400).json({ error: cr.error });
+    couponApplied = cr;
+  }
   const reference = `COIN-${req.user.id}-${pack.id}-${Date.now()}`;
 
   /* Mode manual: buat tagihan menunggu konfirmasi admin */
@@ -774,7 +1050,8 @@ app.post("/api/vip/coins/buy", auth, async (req, res) => {
   if (isManual) {
     db.prepare(
       "INSERT INTO payments (reference_id, user_id, kind, pack_id, coins, amount, status, method, created_at) VALUES (?, ?, 'coins', ?, ?, ?, 'pending', 'manual', ?)"
-    ).run(reference, req.user.id, pack.id, pack.coins, amount, Date.now());
+    ).run(reference, req.user.id, pack.id, couponApplied ? couponApplied.final : amount, Date.now());
+    if (couponApplied) redeemCoupon(couponApplied.coupon, req.user.id);
     notifyPaymentOwner(
       "Top-up manual baru",
       `${paymentUserLabel(req.user.id)} \u00b7 ${pack.coins} koin \u00b7 ${fmtRp(amount)} \u00b7 menunggu bukti transfer`
@@ -783,8 +1060,11 @@ app.post("/api/vip/coins/buy", auth, async (req, res) => {
       ok: true,
       payment: {
         reference_id: reference,
-        amount,
-        customer_pays: amount,
+        amount: couponApplied ? couponApplied.final : amount,
+        original_amount: amount,
+        discount: couponApplied ? couponApplied.discount : 0,
+        coupon_code: couponApplied ? couponApplied.coupon.code : null,
+        customer_pays: couponApplied ? couponApplied.final : amount,
         status: "pending",
         method: "manual",
         manual: true,
@@ -1129,11 +1409,16 @@ app.get("/api/friends", auth, (req, res) => {
         )
         .get(req.user.id, r.friend_id, r.friend_id, req.user.id, r.friend_id).c;
       const online = onlineUsers.has(r.friend_id);
+      const me = userById(req.user.id);
+      const km = distanceKm(me, u);
       return {
         user_id: r.friend_id,
         origin: r.origin,
         online,
-        profile: publicFriend(u, online),
+        muted: isMuted(req.user.id, r.friend_id),
+        distance_km: km,
+        distance_label: fmtDistance(km),
+        profile: publicFriend(u, online, me),
         last_message: last
           ? { mine: last.sender_id === req.user.id, body: last.body, image: last.image || null, created_at: last.created_at }
           : null,
@@ -1150,7 +1435,7 @@ app.get("/api/friends/:id", auth, (req, res) => {
   const u = userById(id);
   if (!u) return res.status(404).json({ error: "Pengguna tidak ditemukan." });
   const fr = db.prepare("SELECT created_at FROM friends WHERE user_id = ? AND friend_id = ?").get(req.user.id, id);
-  res.json({ friend: { ...publicFriend(u, onlineUsers.has(id)), friend_since: fr?.created_at || null } });
+  res.json({ friend: { ...publicFriend(u, onlineUsers.has(id), userById(req.user.id)), friend_since: fr?.created_at || null } });
 });
 
 app.post("/api/friends/:id/report", auth, (req, res) => {
@@ -1195,6 +1480,26 @@ app.delete("/api/friends/:id", auth, (req, res) => {
   res.json({ ok: true });
 });
 
+app.post("/api/friends/:id/mute", auth, (req, res) => {
+  const id = Number(req.params.id);
+  if (!isFriend(req.user.id, id)) return res.status(403).json({ error: "bukan teman" });
+  const on = !!req.body?.muted;
+  if (on) db.prepare("INSERT OR IGNORE INTO friend_mutes (user_id, friend_id, created_at) VALUES (?, ?, ?)").run(req.user.id, id, Date.now());
+  else db.prepare("DELETE FROM friend_mutes WHERE user_id = ? AND friend_id = ?").run(req.user.id, id);
+  res.json({ ok: true, muted: on });
+});
+
+app.delete("/api/friends/:id/messages", auth, (req, res) => {
+  const id = Number(req.params.id);
+  if (!isFriend(req.user.id, id)) return res.status(403).json({ error: "bukan teman" });
+  db.prepare("DELETE FROM friend_messages WHERE (user_a = ? AND user_b = ?) OR (user_a = ? AND user_b = ?)").run(
+    req.user.id, id, id, req.user.id
+  );
+  socketsOf(id).forEach((s) => s.emit("friend:cleared", { friend_id: req.user.id }));
+  socketsOf(req.user.id).forEach((s) => s.emit("friend:cleared", { friend_id: id }));
+  res.json({ ok: true });
+});
+
 app.get("/api/friends/:id/messages", auth, (req, res) => {
   const id = Number(req.params.id);
   if (!isFriend(req.user.id, id)) return res.status(403).json({ error: "bukan teman" });
@@ -1226,6 +1531,17 @@ app.post("/api/friends/:id/messages", auth, (req, res) => {
     .run(req.user.id, id, req.user.id, text, image, image ? "image" : "text", now);
   const msg = { id: info.lastInsertRowid, mine: true, body: text, image, created_at: now };
   socketsOf(id).forEach((s) => s.emit("friend:message", { friend_id: req.user.id, message: { ...msg, mine: false } }));
+  if (!isMuted(id, req.user.id)) {
+    const sender = userById(req.user.id);
+    const senderName = sender?.display_name || sender?.username || "Teman";
+    push.sendToUser(id, {
+      type: "friend_message",
+      title: `Pesan dari ${senderName}`,
+      body: image ? "Mengirim gambar" : text.slice(0, 120),
+      url: `/teman/${req.user.id}`,
+      tag: `ngobrolyuk-msg-${req.user.id}`,
+    }).catch(() => {});
+  }
   res.json({ message: msg });
 });
 
@@ -1318,6 +1634,17 @@ function tryMatch(socket, user, kind = "anon") {
       const a = isVip(user) ? user : { ...user, gender_filter: "any", min_age: 18, max_age: 99 };
       const b = isVip(other) ? other : { ...other, gender_filter: "any", min_age: 18, max_age: 99 };
       if (!compatible(a, b)) continue;
+      // filter jarak (VIP) bila keduanya punya lokasi
+      const myDist = user.max_distance_km || 0;
+      if (myDist > 0) {
+        const d = distanceKm(user, other);
+        if (d != null && d > myDist) continue;
+      }
+      const theirDist = other.max_distance_km || 0;
+      if (theirDist > 0) {
+        const d = distanceKm(other, user);
+        if (d != null && d > theirDist) continue;
+      }
     }
     waitingUsers.delete(id);
     waitingUsers.delete(user.id);
@@ -1484,6 +1811,17 @@ io.on("connection", (socket) => {
     const msg = { id: info.lastInsertRowid, mine: false, body: text, image: img, created_at: now };
     socketsOf(fid).forEach((s) => s.emit("friend:message", { friend_id: uid, message: msg }));
     socket.emit("friend:message", { friend_id: fid, message: { ...msg, mine: true } });
+    if (!isMuted(fid, uid)) {
+      const sender = userById(uid);
+      const senderName = sender?.display_name || sender?.username || "Teman";
+      push.sendToUser(fid, {
+        type: "friend_message",
+        title: `Pesan dari ${senderName}`,
+        body: img ? "Mengirim gambar" : text.slice(0, 120),
+        url: `/teman/${uid}`,
+        tag: `ngobrolyuk-msg-${uid}`,
+      }).catch(() => {});
+    }
   });
 
   socket.on("friend:read", ({ friend_id }) => {
@@ -1611,7 +1949,36 @@ const adminApi = registerAdmin({
   getPaymentConfig, setPaymentConfig,
   borderpayTestKey, borderpayStatus, creditPayment,
   addCoins, userById, publicMe, calcAge, clean,
-  onlineUsers, waitingUsers, isVip, saveDataUrl, push,
+  onlineUsers, waitingUsers, isVip, saveDataUrl, push, createBackup,
+});
+
+/* backup otomatis harian */
+let lastBackupDay = "";
+setInterval(() => {
+  const day = todayKey();
+  if (day !== lastBackupDay) {
+    lastBackupDay = day;
+    const b = createBackup("harian");
+    if (b) console.log("Backup harian:", b.filename);
+  }
+}, 10 * 60_000);
+
+/* alert owner bila ada error server 500 (maks 1 tiap 5 menit agar tidak spam) */
+let last500Alert = 0;
+app.use((err, req, res, _next) => {
+  console.error("Server error:", req.method, req.path, err?.message || err);
+  const now = Date.now();
+  if (now - last500Alert > 5 * 60_000) {
+    last500Alert = now;
+    push.sendToAdmins({
+      type: "payment_owner",
+      title: "Error server 500",
+      body: `${req.method} ${req.path}: ${(err?.message || "unknown").slice(0, 120)}`,
+      url: "/admin",
+    }).catch(() => {});
+  }
+  if (res.headersSent) return;
+  res.status(500).json({ error: "Terjadi kesalahan server." });
 });
 
 server.listen(PORT, () => console.log(`NgobrolYuk server running on http://localhost:${PORT}`));

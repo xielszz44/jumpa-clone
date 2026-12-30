@@ -3,7 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { api } from "../lib/api.js";
 import { useAuth } from "../lib/auth.jsx";
 import { Icon } from "../components/Icons.jsx";
-import { Banner, Button, PageHeader, Skeleton } from "../components/ui.jsx";
+import { Banner, Button, PageHeader, Skeleton, inputCls } from "../components/ui.jsx";
 
 function fmtDate(ts) {
   if (!ts) return "";
@@ -25,6 +25,11 @@ export default function Vip() {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [ok, setOk] = useState("");
+  const [coupon, setCoupon] = useState("");
+  const [couponInfo, setCouponInfo] = useState(null);
+  const [couponErr, setCouponErr] = useState("");
+  const [couponBusy, setCouponBusy] = useState(false);
+  const [selectedPack, setSelectedPack] = useState(null);
 
   function load() {
     return api("/vip")
@@ -52,12 +57,29 @@ export default function Vip() {
     }
   }
 
+  async function checkCoupon() {
+    if (!selectedPack) return setCouponErr("Pilih paket koin dulu.");
+    setCouponBusy(true);
+    setCouponErr("");
+    setCouponInfo(null);
+    try {
+      const d = await api("/coupons/validate", { method: "POST", body: { code: coupon, pack: selectedPack.id } });
+      setCouponInfo(d);
+    } catch (err) {
+      setCouponErr(err.message);
+    } finally {
+      setCouponBusy(false);
+    }
+  }
+
   async function topup(pack) {
     setBusy("topup");
     setError("");
     setOk("");
     try {
-      const d = await api("/vip/coins/buy", { method: "POST", body: { pack: pack.id } });
+      const body = { pack: pack.id };
+      if (coupon.trim() && selectedPack?.id === pack.id && couponInfo) body.coupon_code = coupon.trim();
+      const d = await api("/vip/coins/buy", { method: "POST", body });
       navigate(`/bayar/${encodeURIComponent(d.payment.reference_id)}`, { state: { payment: d.payment, pack } });
     } catch (err) {
       setError(err.message);
@@ -143,10 +165,24 @@ export default function Vip() {
             <div className="flex-1">
               <h2 className="text-sm font-bold">Check-in harian</h2>
               <p className="text-xs text-neutral-500">
-                Dapat <b className="text-brand">+{data.checkin_reward} koin</b> setiap hari.
+                Dapat <b className="text-brand">+{data.checkin_reward} koin</b> setiap hari
+                {data.checkin_streak > 0 ? ` · streak ${data.checkin_streak} hari` : ""}.
               </p>
             </div>
           </div>
+          {data.checkin_streak > 0 && (
+            <div className="mt-3 flex gap-1">
+              {Array.from({ length: 7 }).map((_, i) => (
+                <span
+                  key={i}
+                  className={`h-1.5 flex-1 rounded-full ${i < (data.checkin_streak % 7 || (data.checkin_streak > 0 && data.checkin_streak % 7 === 0 ? 7 : 0)) ? "bg-brand" : "bg-neutral-200"}`}
+                />
+              ))}
+            </div>
+          )}
+          <p className="mt-1.5 text-[11px] text-neutral-400">
+            Bonus streak: hari ke-3 +{data.streak_bonus_3} koin, hari ke-7 +{data.streak_bonus_7} koin.
+          </p>
           <Button
             className="mt-3 w-full"
             size="md"
@@ -217,13 +253,37 @@ export default function Vip() {
         {/* top-up koin */}
         <section>
           <h2 className="mb-2 px-1 text-xs font-bold uppercase tracking-widest text-neutral-400">Top-up koin</h2>
+          <div className="mb-2 flex gap-2">
+            <input
+              value={coupon}
+              onChange={(e) => { setCoupon(e.target.value.toUpperCase()); setCouponInfo(null); setCouponErr(""); }}
+              placeholder="Kode kupon (opsional)"
+              className={inputCls}
+            />
+            <Button type="button" variant="secondary" onClick={checkCoupon} disabled={couponBusy || !coupon.trim()}>
+              {couponBusy ? "Cek…" : "Pakai"}
+            </Button>
+          </div>
+          {couponErr && <Banner tone="danger" icon={<Icon.X size={15} />} className="mb-2">{couponErr}</Banner>}
+          {couponInfo && (
+            <Banner tone="success" icon={<Icon.Ticket size={15} />} className="mb-2">
+              Kupon {couponInfo.code}: hemat {fmtRupiah(couponInfo.discount)}. Bayar {fmtRupiah(couponInfo.final)} untuk paket ini.
+            </Banner>
+          )}
+          {selectedPack && (
+            <p className="mb-2 text-[11px] text-neutral-500">
+              Paket dipilih: <b>{selectedPack.coins} koin</b> — {fmtRupiah(couponInfo ? couponInfo.final : selectedPack.price_idr)}
+            </p>
+          )}
           <div className="grid grid-cols-3 gap-2">
             {data.coin_packs.map((pack) => (
               <button
                 key={pack.id}
                 disabled={busy === "topup"}
-                onClick={() => topup(pack)}
-                className="flex flex-col items-center gap-1 rounded-2xl border border-neutral-200 bg-white p-3.5 text-center transition hover:border-brand-300 hover:bg-brand-50 active:scale-[0.98] disabled:opacity-60"
+                onClick={() => { setSelectedPack(pack); setCouponInfo(null); setCouponErr(""); }}
+                className={`flex flex-col items-center gap-1 rounded-2xl border bg-white p-3.5 text-center transition active:scale-[0.98] disabled:opacity-60 ${
+                  selectedPack?.id === pack.id ? "border-brand ring-2 ring-brand-100" : "border-neutral-200 hover:border-brand-300 hover:bg-brand-50"
+                }`}
               >
                 <span className="grid h-9 w-9 place-items-center rounded-full bg-amber-100 text-amber-600">
                   <Icon.Spark size={18} />
@@ -236,10 +296,32 @@ export default function Vip() {
               </button>
             ))}
           </div>
+          <Button
+            size="lg"
+            className="mt-3 w-full"
+            disabled={!selectedPack || busy === "topup"}
+            onClick={() => topup(selectedPack)}
+          >
+            <Icon.Spark size={17} /> {busy === "topup" ? "Menyiapkan…" : selectedPack ? `Beli ${selectedPack.coins} koin · ${fmtRupiah(couponInfo ? couponInfo.final : selectedPack.price_idr)}` : "Pilih paket dulu"}
+          </Button>
           <p className="mt-2 text-center text-[11px] text-neutral-400">
             Pembayaran aman via <b>BorderPay</b> (QRIS / Virtual Account). Koin masuk otomatis setelah pembayaran terverifikasi.
           </p>
         </section>
+
+        <Link
+          to="/riwayat"
+          className="flex items-center gap-3 rounded-2xl border border-neutral-200 bg-white p-3.5 transition hover:bg-neutral-50"
+        >
+          <span className="grid h-10 w-10 place-items-center rounded-xl bg-neutral-100 text-neutral-600">
+            <Icon.Ticket size={19} />
+          </span>
+          <div className="flex-1">
+            <p className="text-sm font-bold">Riwayat transaksi</p>
+            <p className="text-xs text-neutral-500">Daftar top-up, status, dan mutasi koin</p>
+          </div>
+          <Icon.ChevronRight size={18} className="text-neutral-300" />
+        </Link>
 
         <Link
           to="/match"

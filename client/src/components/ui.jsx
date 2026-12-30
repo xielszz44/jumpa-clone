@@ -173,20 +173,20 @@ export function Sheet({ title, subtitle, onClose, children }) {
   );
 }
 
-export function ConfirmSheet({ open, title, subtitle, onConfirm, onClose }) {
+export function ConfirmSheet({ open, title, subtitle, onConfirm, onClose, message = "Aksi ini tidak dapat diurungkan. Data obrolan, teman, dan relasi pengguna akan dihapus permanen.", confirmLabel = "Ya, hapus" }) {
   if (!open) return null;
   return (
     <Sheet title={title} subtitle={subtitle} onClose={onClose}>
       <div className="space-y-3">
         <div className="bg-red-50 border border-red-100 rounded-xl p-3">
-          <p className="text-sm text-red-700">Aksi ini tidak dapat diurungkan. Data obrolan, teman, dan relasi pengguna akan dihapus permanen.</p>
+          <p className="text-sm text-red-700">{message}</p>
         </div>
         <div className="flex gap-2">
           <Button variant="secondary" size="sm" onClick={onClose}>
             Batal
           </Button>
           <Button size="sm" variant="danger" onClick={onConfirm}>
-            Ya, hapus
+            {confirmLabel}
           </Button>
         </div>
       </div>

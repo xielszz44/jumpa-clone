@@ -192,4 +192,65 @@ ensureColumn("payments", "proof_note", "proof_note TEXT DEFAULT ''");
 ensureColumn("payments", "proof_uploaded_at", "proof_uploaded_at INTEGER DEFAULT 0");
 ensureColumn("payments", "reject_reason", "reject_reason TEXT DEFAULT ''");
 
+/* lokasi (untuk fitur dekat) */
+ensureColumn("users", "latitude", "latitude REAL");
+ensureColumn("users", "longitude", "longitude REAL");
+ensureColumn("users", "city", "city TEXT DEFAULT ''");
+ensureColumn("users", "location_updated_at", "location_updated_at INTEGER");
+ensureColumn("users", "max_distance_km", "max_distance_km INTEGER DEFAULT 0");
+
+/* referral */
+ensureColumn("users", "referral_code", "referral_code TEXT");
+ensureColumn("users", "referred_by", "referred_by INTEGER");
+ensureColumn("users", "referral_rewarded", "referral_rewarded INTEGER NOT NULL DEFAULT 0");
+
+/* streak check-in */
+ensureColumn("users", "checkin_streak", "checkin_streak INTEGER NOT NULL DEFAULT 0");
+ensureColumn("users", "longest_streak", "longest_streak INTEGER NOT NULL DEFAULT 0");
+
+/* mute notifikasi per teman */
+db.exec(`
+CREATE TABLE IF NOT EXISTS friend_mutes (
+  user_id INTEGER NOT NULL,
+  friend_id INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, friend_id)
+);
+CREATE TABLE IF NOT EXISTS coupons (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  code TEXT UNIQUE NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'percent',
+  value INTEGER NOT NULL DEFAULT 0,
+  max_uses INTEGER NOT NULL DEFAULT 0,
+  used_count INTEGER NOT NULL DEFAULT 0,
+  min_amount INTEGER NOT NULL DEFAULT 0,
+  expires_at INTEGER,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS coupon_redemptions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  coupon_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  payment_id INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS scheduled_backups (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  filename TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS client_errors (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER,
+  message TEXT NOT NULL,
+  stack TEXT DEFAULT '',
+  page TEXT DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_client_errors_created ON client_errors(created_at DESC);
+`);
+db.exec(`CREATE INDEX IF NOT EXISTS idx_referral_code ON users(referral_code)`);
+
 export default db;
