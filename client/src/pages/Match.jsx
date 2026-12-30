@@ -533,6 +533,27 @@ export default function Match() {
             </label>
           </div>
 
+          <div className="mt-5">
+            <div className="flex items-center justify-between">
+              <p className="text-sm font-bold">Jarak maksimal</p>
+              <p className="rounded-full bg-brand-50 px-3 py-1 text-xs font-bold text-brand">
+                {filter.max_distance_km ? `${filter.max_distance_km} km` : "Tanpa batas"}
+              </p>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={500}
+              step={5}
+              value={filter.max_distance_km || 0}
+              onChange={(e) => setFilter({ ...filter, max_distance_km: Number(e.target.value) })}
+              className="mt-3 w-full"
+            />
+            <p className="mt-1 text-[11px] text-neutral-400">
+              Hanya berlaku bila kamu dan lawan bicara sama-sama mengaktifkan lokasi (0 = tanpa batas).
+            </p>
+          </div>
+
           <div className="mt-6 flex gap-2">
             <Button variant="secondary" size="lg" onClick={() => setMenu(null)} className="flex-1">
               Batal

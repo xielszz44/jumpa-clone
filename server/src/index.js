@@ -1993,9 +1993,25 @@ server.listen(PORT, () => console.log(`NgobrolYuk server running on http://local
 /* ---------- serve client build (production) ---------- */
 const CLIENT_DIST = process.env.CLIENT_DIST || path.resolve(__dirname, "..", "..", "client", "dist");
 if (fs.existsSync(CLIENT_DIST)) {
-  app.use(express.static(CLIENT_DIST));
+  // file aset ber-hash aman di-cache lama; file lain (index.html, sw.js, manifest) selalu revalidasi
+  app.use(
+    express.static(CLIENT_DIST, {
+      setHeaders: (res, filePath) => {
+        if (/[\\/]assets[\\/]/.test(filePath)) {
+          res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+        } else {
+          res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+        }
+      },
+    })
+  );
   app.get("*", (req, res, next) => {
     if (req.path.startsWith("/api") || req.path.startsWith("/socket.io")) return next();
+    // Jangan pernah kirim index.html untuk aset yang tidak ada (mencegah halaman kosong karena JS lama)
+    if (req.path.startsWith("/assets/") || /\.[a-zA-Z0-9]{1,8}$/.test(req.path)) {
+      return res.status(404).type("text/plain").send("Not found");
+    }
+    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
     res.sendFile(path.join(CLIENT_DIST, "index.html"));
   });
 }
