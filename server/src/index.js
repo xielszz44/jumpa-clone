@@ -306,8 +306,13 @@ const LINK_RE = /(https?:\/\/|www\.|t\.me\/|wa\.me\/|@[a-z0-9_.]{3,}|08[0-9]{7,}
 function clean(text = "") {
   return String(text).slice(0, MAX_MESSAGE_LEN).trim();
 }
+/* cocokkan kata utuh (huruf boleh diulang, boleh berakhiran), supaya "santai" tidak ikut tersensor */
+const BAD_WORD_RE = new RegExp(
+  `(?<![a-z])(?:${BAD_WORDS.map((w) => [...w].map((c) => `${c}+`).join("")).join("|")})(?:nya|lah|lu|mu|ku|ing|in|er|ed|ty|s)?(?![a-z])`,
+  "i"
+);
 function hasBadWord(text) {
-  return BAD_WORDS.some((w) => new RegExp(w, "i").test(text));
+  return BAD_WORD_RE.test(text);
 }
 function isLink(text) {
   return LINK_RE.test(text);
@@ -1369,6 +1374,15 @@ app.post("/api/pairs/:id/friend-request/:answer", auth, (req, res) => {
   res.json({ ok: true, pair: pairView(pairById(p.id), req.user.id) });
 });
 
+/* blokir + putus pertemanan; dipakai saat melapor */
+function blockAfterReport(me, other) {
+  db.prepare("INSERT OR IGNORE INTO blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)").run(me, other, Date.now());
+  const wasFriend = isFriend(me, other);
+  db.prepare("DELETE FROM friends WHERE (user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)").run(me, other, other, me);
+  endFriendCallBetween(me, other, "removed");
+  if (wasFriend) broadcastFriendRemoved(me, other);
+}
+
 app.post("/api/pairs/:id/report", auth, (req, res) => {
   const p = pairById(req.params.id);
   if (!p || (p.user_a !== req.user.id && p.user_b !== req.user.id))
@@ -1381,6 +1395,7 @@ app.post("/api/pairs/:id/report", auth, (req, res) => {
     clean(req.body?.reason || "").slice(0, 300),
     Date.now()
   );
+  blockAfterReport(req.user.id, other);
   const ended = endPair(p, "reported");
   socketsOf(other).forEach((s) => s.emit("anon:ended", { pair_id: p.id, reason: "partner_left" }));
   pushState(req.user.id);
@@ -1481,6 +1496,7 @@ app.post("/api/friends/:id/report", auth, (req, res) => {
     clean(req.body?.reason || "").slice(0, 300),
     Date.now()
   );
+  blockAfterReport(req.user.id, id);
   res.json({ ok: true });
 });
 

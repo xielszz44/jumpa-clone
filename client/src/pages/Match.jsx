@@ -568,7 +568,7 @@ export default function Match() {
       {menu === "report" && pair && (
         <Sheet
           title="Lapor partner"
-          subtitle="Tim moderasi hanya membaca bagian chat yang kamu laporkan."
+          subtitle="Pengguna ini otomatis diblokir dan tidak akan dipertemukan lagi denganmu."
           onClose={() => setMenu(null)}
         >
           <textarea

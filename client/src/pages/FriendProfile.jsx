@@ -43,9 +43,7 @@ export default function FriendProfile() {
     setError("");
     try {
       await api(`/friends/${id}/report`, { method: "POST", body: { reason: reason.trim() } });
-      setMsg("Laporan terkirim. Tim kami akan meninjau akun ini.");
-      setSheet(null);
-      setReason("");
+      navigate("/teman", { replace: true });
     } catch (e) {
       setError(e.message);
     } finally {
@@ -164,7 +162,7 @@ export default function FriendProfile() {
       </div>
 
       {sheet === "report" && (
-        <Sheet title="Laporkan teman" subtitle={`Keluhan tentang ${name}`} onClose={() => setSheet(null)}>
+        <Sheet title="Laporkan teman" subtitle={`Keluhan tentang ${name}. Akun ini otomatis diblokir.`} onClose={() => setSheet(null)}>
           <Field label="Alasan laporan" hint="Jelaskan perilaku yang mengganggu (opsional)">
             <textarea
               value={reason}
