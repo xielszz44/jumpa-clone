@@ -1,4 +1,4 @@
-import { Navigate, Route, Routes } from "react-router-dom";
+import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { useAuth } from "./lib/auth.jsx";
 import { CallProvider } from "./lib/callContext.jsx";
 import Layout from "./components/Layout.jsx";
@@ -23,6 +23,7 @@ import Nearby from "./pages/Nearby.jsx";
 import Transactions from "./pages/Transactions.jsx";
 import Referral from "./pages/Referral.jsx";
 import Admin from "./pages/Admin.jsx";
+import Banned from "./pages/Banned.jsx";
 
 function Protected({ children }) {
   const { user, loading } = useAuth();
@@ -38,6 +39,9 @@ function Onboarded({ children }) {
 }
 
 export default function App() {
+  const { ban } = useAuth();
+  const { pathname } = useLocation();
+  if (ban && pathname !== "/admin") return <Banned />;
   return (
     <Routes>
       <Route path="/" element={<Landing />} />

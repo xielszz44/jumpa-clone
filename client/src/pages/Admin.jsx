@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { api, getToken, setToken } from "../lib/api.js";
 import { fileToDataUrl } from "../lib/image.js";
 import { Icon } from "../components/Icons.jsx";
-import { Banner, Button, ConfirmSheet, Field, PageLoading, Skeleton, inputCls } from "../components/ui.jsx";
+import { Banner, Button, ConfirmSheet, Field, PageLoading, Sheet, Skeleton, inputCls } from "../components/ui.jsx";
 
 const ADMIN_KEY = "ngobrolyuk_admin_token";
 const getAdminToken = () => localStorage.getItem(ADMIN_KEY);
@@ -88,6 +88,53 @@ function Login({ onDone, configured }) {
   );
 }
 
+const BAN_DURATIONS = [1, 3, 7, 30, 90];
+const BAN_REASONS = ["Pelecehan", "Konten seksual", "Penipuan", "Spam", "Di bawah umur"];
+const PERMANENT_DAYS = 36500;
+
+const banUntilLabel = (ts) =>
+  ts - Date.now() > 3650 * 24 * 3600 * 1000
+    ? "permanen"
+    : `s/d ${new Date(ts).toLocaleString("id-ID", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}`;
+
+function BanSheet({ target, onClose, onSubmit }) {
+  const [days, setDays] = useState(7);
+  const [reason, setReason] = useState("");
+  const valid = Number.isInteger(days) && days >= 1 && days <= PERMANENT_DAYS && reason.trim();
+  const chip = (active) =>
+    `rounded-full border px-3 py-1.5 text-xs font-semibold ${active ? "border-brand bg-brand-50 text-brand" : "border-neutral-200 text-neutral-600"}`;
+
+  return (
+    <Sheet title={`Ban ${target.name}`} subtitle="Alasan ini akan terlihat oleh pengguna." onClose={onClose}>
+      <p className="mb-2 text-xs font-bold text-neutral-500">Lama ban</p>
+      <div className="flex flex-wrap gap-1.5">
+        {BAN_DURATIONS.map((d) => (
+          <button type="button" key={d} className={chip(days === d)} onClick={() => setDays(d)}>{d} hari</button>
+        ))}
+        <button type="button" className={chip(days === PERMANENT_DAYS)} onClick={() => setDays(PERMANENT_DAYS)}>Permanen</button>
+      </div>
+      <input
+        type="number" min="1" max={PERMANENT_DAYS} className={`${inputCls} mt-2`} aria-label="Jumlah hari"
+        placeholder="Jumlah hari lain" value={days === PERMANENT_DAYS ? "" : days || ""}
+        onChange={(e) => setDays(Number(e.target.value))}
+      />
+      <p className="mb-2 mt-4 text-xs font-bold text-neutral-500">Alasan</p>
+      <div className="flex flex-wrap gap-1.5">
+        {BAN_REASONS.map((r) => (
+          <button type="button" key={r} className={chip(reason === r)} onClick={() => setReason(r)}>{r}</button>
+        ))}
+      </div>
+      <textarea
+        rows={3} maxLength={200} className={`${inputCls} mt-2 !h-auto py-2`} aria-label="Alasan ban"
+        placeholder="Tulis alasan…" value={reason} onChange={(e) => setReason(e.target.value)}
+      />
+      <Button variant="danger" className="mt-3 w-full" disabled={!valid} onClick={() => onSubmit(days, reason.trim())}>
+        Ban pengguna
+      </Button>
+    </Sheet>
+  );
+}
+
 function Stat({ label, value, sub }) {
   return (
     <div className="rounded-2xl border border-neutral-200 bg-white p-3.5">
@@ -128,6 +175,7 @@ function Users() {
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirmId, setConfirmId] = useState(null);
+  const [banTarget, setBanTarget] = useState(null);
 
   const load = useCallback(() => {
     adminApi(`/admin/users?q=${encodeURIComponent(q)}`)
@@ -213,7 +261,7 @@ function Users() {
                     {u.age ? `, ${u.age} th` : ""} · <b className="text-ink">{u.coins} koin</b>
                     {u.vip_until ? ` · VIP s/d ${fmtTime(u.vip_until)}` : ""}
                   </p>
-                  {u.ban_reason && <p className="mt-0.5 text-xs text-red-500">Alasan ban: {u.ban_reason}</p>}
+                  {u.banned_until && <p className="mt-0.5 break-words text-xs text-red-500">Ban {banUntilLabel(u.banned_until)} · Alasan: {u.ban_reason || "-"}</p>}
                 </div>
               </div>
               <div className="mt-3 flex flex-wrap gap-1.5">
@@ -228,15 +276,14 @@ function Users() {
                     Cabut VIP
                   </Button>
                 )}
-                {u.banned_until ? (
+                {u.banned_until && (
                   <Button size="sm" variant="ghost" disabled={busy} onClick={() => act(u.id, { ban_clear: true }, "Ban dicabut")}>
                     Buka ban
                   </Button>
-                ) : (
-                  <Button size="sm" variant="danger" disabled={busy} onClick={() => act(u.id, { ban_days: 7, ban_reason: "Pelanggaran aturan" }, "Banned 7 hari")}>
-                    Ban 7 hari
-                  </Button>
                 )}
+                <Button size="sm" variant="danger" disabled={busy} onClick={() => setBanTarget({ id: u.id, name: u.display_name || u.username || `#${u.id}` })}>
+                  {u.banned_until ? "Ubah ban" : "Ban"}
+                </Button>
                 <Button size="sm" variant="ghost" className="text-red-500 hover:bg-red-50" disabled={busy} onClick={() => setConfirmId(u.id)}>
                   <Icon.Trash size={14} /> Hapus
                 </Button>
@@ -244,6 +291,16 @@ function Users() {
             </li>
           ))}
         </ul>
+      )}
+      {banTarget && (
+        <BanSheet
+          target={banTarget}
+          onClose={() => setBanTarget(null)}
+          onSubmit={(days, reason) => {
+            setBanTarget(null);
+            act(banTarget.id, { ban_days: days, ban_reason: reason }, "Ban");
+          }}
+        />
       )}
       <ConfirmSheet
         open={confirmId !== null}
@@ -270,12 +327,17 @@ function Reports() {
     load();
   }
 
-  async function blockReported(report) {
-    const id = report?.reported?.id;
-    if (!id) return;
-    await adminApi(`/admin/users/${id}`, { method: "PATCH", body: { ban_days: 3650, ban_reason: "Diblokir dari laporan" } });
-    setMsg(`Pengguna #${id} diblokir.`);
-    load();
+  const [banTarget, setBanTarget] = useState(null);
+
+  async function banReported(id, days, reason) {
+    setBanTarget(null);
+    try {
+      await adminApi(`/admin/users/${id}`, { method: "PATCH", body: { ban_days: days, ban_reason: reason } });
+      setMsg(`Pengguna #${id} diban.`);
+      load();
+    } catch (e) {
+      setMsg(`Gagal: ${e.message}`);
+    }
   }
 
   async function deleteReported(report) {
@@ -314,8 +376,8 @@ function Reports() {
                 <Button size="sm" variant="secondary" onClick={() => dismiss(r.id)}>
                   Tandai selesai
                 </Button>
-                <Button size="sm" variant="danger" onClick={() => blockReported(r)}>
-                  Blokir Pengguna
+                <Button size="sm" variant="danger" onClick={() => r.reported.id && setBanTarget({ id: r.reported.id, name: r.reported.username || r.reported.email || `#${r.reported.id}` })}>
+                  Ban Pengguna
                 </Button>
                 <Button size="sm" variant="danger" onClick={() => deleteReported(r)}>
                   Hapus Akun Pelanggar
@@ -324,6 +386,9 @@ function Reports() {
             </li>
           ))}
         </ul>
+      )}
+      {banTarget && (
+        <BanSheet target={banTarget} onClose={() => setBanTarget(null)} onSubmit={(days, reason) => banReported(banTarget.id, days, reason)} />
       )}
     </div>
   );

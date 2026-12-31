@@ -10,6 +10,9 @@ export function getSocket() {
       autoConnect: false,
       transports: ["websocket", "polling"],
     });
+    const banned = (detail) => window.dispatchEvent(new CustomEvent("account:banned", { detail }));
+    socket.on("account:banned", banned);
+    socket.on("connect_error", (e) => e.data?.code === "banned" && banned(e.data));
   }
   return socket;
 }

@@ -20,6 +20,9 @@ export async function api(path, { method = "GET", body, token } = {}) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (data.code === "banned") {
+      window.dispatchEvent(new CustomEvent("account:banned", { detail: { reason: data.reason, until: data.until } }));
+    }
     const err = new Error(data.error || `HTTP ${res.status}`);
     err.code = data.code;
     err.status = res.status;

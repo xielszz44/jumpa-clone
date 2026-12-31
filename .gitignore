@@ -1,5 +1,6 @@
 node_modules/
 data.db
+jwt_secret
 data.db-shm
 data.db-wal
 client/dist/

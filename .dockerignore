@@ -1,0 +1,9 @@
+.git
+**/node_modules
+**/data.db*
+**/uploads
+**/backups
+**/jwt_secret
+**/.env
+**/.env.local
+client/dist

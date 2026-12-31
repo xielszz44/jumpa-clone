@@ -28,6 +28,7 @@ export function registerAdmin(ctx) {
     waitingUsers,
     isVip,
     push,
+    kickBanned,
   } = ctx;
 
   const ADMIN_JWT_SECRET = crypto.createHash("sha256").update(`${JWT_SECRET}:admin:v2`).digest("hex");
@@ -254,6 +255,16 @@ export function registerAdmin(ctx) {
     const u = userById(id);
     if (!u) return res.status(404).json({ error: "Pengguna tidak ditemukan." });
     const { coins_delta, coins_set, vip_days, vip_clear, ban_days, ban_clear, ban_reason } = req.body || {};
+    // validasi ban dulu, supaya permintaan yang salah tidak mengubah apa pun
+    const banDays = Number(ban_days);
+    const banReason = clean(ban_reason || "").slice(0, 200);
+    if (ban_days !== undefined) {
+      if (!Number.isInteger(banDays) || banDays < 1 || banDays > 36500) {
+        return res.status(400).json({ error: "Lama ban harus 1 sampai 36500 hari." });
+      }
+      if (!banReason) return res.status(400).json({ error: "Alasan ban wajib diisi." });
+      if (u.is_admin) return res.status(403).json({ error: "Akun admin tidak bisa diban." });
+    }
     const changed = [];
     if (coins_set !== undefined) {
       const v = Math.max(0, Math.floor(Number(coins_set) || 0));
@@ -275,10 +286,10 @@ export function registerAdmin(ctx) {
     }
     if (vip_clear) { db.prepare("UPDATE users SET vip_until = 0 WHERE id = ?").run(id); changed.push("cabut VIP"); }
     if (ban_clear) { db.prepare("UPDATE users SET banned_until = 0, ban_reason = '' WHERE id = ?").run(id); changed.push("buka ban"); }
-    if (ban_days !== undefined && Number(ban_days) > 0) {
-      const days = Math.min(3650, Number(ban_days));
-      db.prepare("UPDATE users SET banned_until = ?, ban_reason = ? WHERE id = ?").run(Date.now() + days * 24 * 3600 * 1000, clean(ban_reason || "").slice(0, 200), id);
-      changed.push(`ban ${days} hari`);
+    if (ban_days !== undefined) {
+      db.prepare("UPDATE users SET banned_until = ?, ban_reason = ? WHERE id = ?").run(Date.now() + banDays * 24 * 3600 * 1000, banReason, id);
+      kickBanned(id);
+      changed.push(`ban ${banDays} hari: ${banReason}`);
     }
     logAction(req, "user_update", `#${id}: ${changed.join(", ")}`);
     const fresh = userById(id);

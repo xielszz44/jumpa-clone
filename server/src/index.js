@@ -17,11 +17,22 @@ const push = createPush({ db });
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const PORT = Number(process.env.PORT || 4000);
-const JWT_SECRET = process.env.JWT_SECRET || "dev-secret-change-me";
+/* JWT_SECRET: dari env; kalau kosong/bawaan, buat acak sekali dan simpan di DATA_DIR. */
+function loadJwtSecret() {
+  const env = (process.env.JWT_SECRET || "").trim();
+  if (env && !["dev-secret-change-me", "ganti-dengan-string-acak-panjang"].includes(env)) return env;
+  const file = path.join(process.env.DATA_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), ".."), "jwt_secret");
+  console.warn("JWT_SECRET belum disetel; memakai kunci acak di", file);
+  try { return fs.readFileSync(file, "utf8").trim() || crypto.randomBytes(48).toString("hex"); } catch {}
+  const secret = crypto.randomBytes(48).toString("hex");
+  fs.writeFileSync(file, secret, { mode: 0o600 });
+  return secret;
+}
+const JWT_SECRET = loadJwtSecret();
 const PUBLIC_URL = process.env.PUBLIC_URL || `http://localhost:${PORT}`;
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || "";
 const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET || "";
-const ALLOW_DEMO_LOGIN = process.env.ALLOW_DEMO_LOGIN !== "false";
+const ALLOW_DEMO_LOGIN = process.env.ALLOW_DEMO_LOGIN === "true";
 const MAX_MESSAGE_LEN = 1000;
 const MIN_END_AFTER_MS = 5000;          // tombol Akhiri aktif setelah 5 detik
 const FRIEND_REQUEST_MIN_MS = 60_000;   // ajakan teman baru bisa setelah 1 menit
@@ -243,9 +254,7 @@ function createBackup(reason = "manual") {
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");
     const filename = `data-${reason}-${stamp}.db`;
     const dest = path.join(BACKUP_DIR, filename);
-    const src = path.join(DATA_DIR, "data.db");
-    if (fs.existsSync(src)) fs.copyFileSync(src, dest);
-    else return null;
+    db.exec(`VACUUM INTO '${dest.replace(/'/g, "''")}'`);
     const size = fs.statSync(dest).size;
     const info = db.prepare("INSERT INTO scheduled_backups (filename, size, created_at) VALUES (?, ?, ?)").run(filename, size, Date.now());
     // simpan 14 backup terakhir saja
@@ -470,10 +479,19 @@ function auth(req, res, next) {
   if (!token) return res.status(401).json({ error: "no token" });
   try {
     req.user = jwt.verify(token, JWT_SECRET);
-    next();
   } catch {
     return res.status(401).json({ error: "invalid token" });
   }
+  const u = userById(req.user.id);
+  if (!u) return res.status(401).json({ error: "invalid token" });
+  const ban = banOf(u);
+  if (ban) return res.status(403).json({ error: "Akunmu diblokir.", code: "banned", ...ban });
+  next();
+}
+
+function banOf(u) {
+  if (!u || (u.banned_until || 0) <= Date.now()) return null;
+  return { until: u.banned_until, reason: u.ban_reason || "" };
 }
 
 function userById(id) {
@@ -698,7 +716,7 @@ app.get("/api/auth/google/callback", async (req, res) => {
       headers: { Authorization: `Bearer ${tok.access_token}` },
     });
     const info = await infoRes.json();
-    if (!info.sub || !info.email) throw new Error("profil google tidak lengkap");
+    if (!info.sub || !info.email || info.email_verified === false) throw new Error("profil google tidak lengkap");
     const user = upsertGoogleUser(info.sub, info.email);
     const token = sign(user);
     // kirim token ke frontend lewat fragment
@@ -711,7 +729,9 @@ app.get("/api/auth/google/callback", async (req, res) => {
 function upsertGoogleUser(sub, email) {
   const now = Date.now();
   let user = db.prepare("SELECT * FROM users WHERE google_id = ?").get(String(sub));
-  if (!user && email) {
+  // akun demo tidak boleh mengambil alih akun lain lewat email
+  const demo = String(sub).startsWith("demo:");
+  if (!user && email && !demo) {
     user = db.prepare("SELECT * FROM users WHERE email = ?").get(String(email).toLowerCase());
     if (user) {
       db.prepare("UPDATE users SET google_id = ? WHERE id = ?").run(String(sub), user.id);
@@ -729,9 +749,14 @@ function upsertGoogleUser(sub, email) {
 
 /* login demo: hanya untuk pengembangan/testing, mensimulasikan akun Google */
 app.post("/api/auth/google/demo", (req, res) => {
-  if (!ALLOW_DEMO_LOGIN) return res.status(403).json({ error: "demo login dimatikan" });
+  if (!ALLOW_DEMO_LOGIN || !(getConfig("features") || DEFAULT_CONFIG.features).demo_login) {
+    return res.status(403).json({ error: "demo login dimatikan" });
+  }
   const email = String(req.body?.email || "").trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: "email tidak valid" });
+  if (db.prepare("SELECT 1 FROM users WHERE email = ? AND COALESCE(google_id, '') != ?").get(email, `demo:${email}`)) {
+    return res.status(403).json({ error: "Email ini sudah terdaftar. Masuk dengan Google." });
+  }
   const user = upsertGoogleUser(`demo:${email}`, email);
   res.json({ token: sign(user), user: publicMe(user) });
 });
@@ -1681,6 +1706,12 @@ function tryMatch(socket, user, kind = "anon") {
 io.use((socket, next) => {
   try {
     socket.user = jwt.verify(socket.handshake.auth?.token, JWT_SECRET);
+    const ban = banOf(userById(socket.user.id));
+    if (ban) {
+      const err = new Error("banned");
+      err.data = { code: "banned", ...ban };
+      return next(err);
+    }
     next();
   } catch {
     next(new Error("unauthorized"));
@@ -1696,6 +1727,15 @@ io.on("connection", (socket) => {
   onlineUsers.add(uid);
   socket.join(`user:${uid}`);
   emitPresence();
+
+  const on = (event, handler) =>
+    socket.on(event, (payload) => {
+      try {
+        handler(payload && typeof payload === "object" ? payload : {});
+      } catch (e) {
+        console.error("Socket error:", event, e?.message || e);
+      }
+    });
 
   socket.emit("presence", { online: onlineUsers.size, chatting: activeChatCount() });
   socket.emit("anon:state", anonStateFor(uid));
@@ -1724,7 +1764,7 @@ io.on("connection", (socket) => {
   const activePair = db.prepare("SELECT id FROM pairs WHERE (user_a = ? OR user_b = ?) AND status = 'active' ORDER BY id DESC LIMIT 1").get(uid, uid);
   if (activePair) socket.join(`pair:${activePair.id}`);
 
-  socket.on("anon:queue", (payload = {}) => {
+  on("anon:queue", (payload = {}) => {
     const kind = payload?.kind === "call" ? "call" : "anon";
     if (waitingUsers.has(uid)) return;
     const active = db.prepare("SELECT 1 FROM pairs WHERE (user_a = ? OR user_b = ?) AND status = 'active'").get(uid, uid);
@@ -1744,19 +1784,19 @@ io.on("connection", (socket) => {
     }
   });
 
-  socket.on("anon:cancel", () => {
+  on("anon:cancel", () => {
     waitingUsers.delete(uid);
     socket.emit("anon:cancelled");
     pushState(uid);
   });
 
-  socket.on("anon:typing", () => {
+  on("anon:typing", () => {
     const p = db.prepare("SELECT * FROM pairs WHERE (user_a = ? OR user_b = ?) AND status = 'active'").get(uid, uid);
     if (!p) return;
     io.to(`pair:${p.id}`).emit("anon:typing", { pair_id: p.id, user_id: uid });
   });
 
-  socket.on("anon:send", ({ pair_id, body, client_msg_id }) => {
+  on("anon:send", ({ pair_id, body, client_msg_id }) => {
     const p = pairById(pair_id);
     if (!p || p.status !== "active" || (p.user_a !== uid && p.user_b !== uid)) return;
     const other = otherOf(p, uid);
@@ -1800,7 +1840,7 @@ io.on("connection", (socket) => {
       .forEach((s) => s.emit("anon:message", { pair_id, message: { ...msg, mine: true }, sender_id: uid }));
   });
 
-  socket.on("friend:send", ({ friend_id, body, image }) => {
+  on("friend:send", ({ friend_id, body, image }) => {
     const fid = Number(friend_id);
     if (!isFriend(uid, fid)) return;
     const text = clean(body);
@@ -1831,7 +1871,7 @@ io.on("connection", (socket) => {
     }
   });
 
-  socket.on("friend:read", ({ friend_id }) => {
+  on("friend:read", ({ friend_id }) => {
     const fid = Number(friend_id);
     db.prepare(
       `UPDATE friend_messages SET read_at = ? WHERE ((user_a = ? AND user_b = ?) OR (user_a = ? AND user_b = ?)) AND sender_id = ? AND read_at IS NULL`
@@ -1839,7 +1879,7 @@ io.on("connection", (socket) => {
   });
 
   /* ---------- Panggilan suara antar teman ---------- */
-  socket.on("friend:call", ({ friend_id }) => {
+  on("friend:call", ({ friend_id }) => {
     const fid = Number(friend_id);
     if (!isFriend(uid, fid) || isBlocked(uid, fid)) return;
     const found = findFriendCall(uid, fid);
@@ -1881,7 +1921,7 @@ io.on("connection", (socket) => {
     }).catch(() => {});
   });
 
-  socket.on("friend:call-answer", ({ call_id, accept }) => {
+  on("friend:call-answer", ({ call_id, accept }) => {
     const c = friendCalls.get(call_id);
     if (!c || c.to !== uid) return;
     if (!accept) return endFriendCall(call_id, "declined");
@@ -1891,13 +1931,13 @@ io.on("connection", (socket) => {
     socketsOf(c.to).forEach((s) => s.emit("friend:call-started", { call_id, friend_id: c.from, initiator: false }));
   });
 
-  socket.on("friend:call-end", ({ call_id }) => {
+  on("friend:call-end", ({ call_id }) => {
     const c = friendCalls.get(call_id);
     if (!c || (c.a !== uid && c.b !== uid)) return;
     endFriendCall(call_id, "ended");
   });
 
-  socket.on("friend:call-signal", ({ call_id, data }) => {
+  on("friend:call-signal", ({ call_id, data }) => {
     const c = friendCalls.get(call_id);
     if (!c || (c.a !== uid && c.b !== uid)) return;
     const other = c.a === uid ? c.b : c.a;
@@ -1907,7 +1947,7 @@ io.on("connection", (socket) => {
   });
 
   /* ---------- WebRTC signaling untuk Match Call (khusus VIP) ---------- */
-  socket.on("call:signal", ({ pair_id, data }) => {
+  on("call:signal", ({ pair_id, data }) => {
     const p = pairById(pair_id);
     if (!p || p.status !== "active" || (p.user_a !== uid && p.user_b !== uid)) return;
     if (p.kind !== "call") return;
@@ -1934,6 +1974,26 @@ io.on("connection", (socket) => {
   });
 });
 
+/* putuskan pengguna yang baru diban: chat, antrean, panggilan, dan socket */
+function kickBanned(userId) {
+  const ban = banOf(userById(userId));
+  if (!ban) return;
+  waitingUsers.delete(userId);
+  for (const p of db.prepare("SELECT * FROM pairs WHERE (user_a = ? OR user_b = ?) AND status = 'active'").all(userId, userId)) {
+    endPair(p, "user_ended");
+    const other = otherOf(p, userId);
+    socketsOf(other).forEach((s) => s.emit("anon:ended", { pair_id: p.id, reason: "partner_left" }));
+    pushState(other);
+  }
+  for (const [call_id, c] of friendCalls) {
+    if (c.a === userId || c.b === userId) endFriendCall(call_id, "ended");
+  }
+  socketsOf(userId).forEach((s) => {
+    s.emit("account:banned", ban);
+    s.disconnect(true);
+  });
+}
+
 /* sweep: tutup chat yang 24 jam tidak aktif */
 setInterval(() => {
   const now = Date.now();
@@ -1956,7 +2016,7 @@ const adminApi = registerAdmin({
   getPaymentConfig, setPaymentConfig,
   borderpayTestKey, borderpayStatus, creditPayment,
   addCoins, userById, publicMe, calcAge, clean,
-  onlineUsers, waitingUsers, isVip, saveDataUrl, push, createBackup,
+  onlineUsers, waitingUsers, isVip, saveDataUrl, push, createBackup, kickBanned,
 });
 
 /* backup otomatis harian */
@@ -1988,7 +2048,7 @@ app.use((err, req, res, _next) => {
   res.status(500).json({ error: "Terjadi kesalahan server." });
 });
 
-server.listen(PORT, () => console.log(`NgobrolYuk server running on http://localhost:${PORT}`));
+server.listen(PORT, () => console.log(`NgobrolYuk server running on http://localhost:${PORT} (data: ${DATA_DIR})`));
 
 /* ---------- serve client build (production) ---------- */
 const CLIENT_DIST = process.env.CLIENT_DIST || path.resolve(__dirname, "..", "..", "client", "dist");
