@@ -8,11 +8,9 @@ import { Avatar, Banner, Button, EmptyState, PageHeader, Skeleton } from "../com
 import { useFriendCall } from "../lib/callContext.jsx";
 import { fmtDistance, shareLocation, removeLocation } from "../lib/location.js";
 
-function fmtDur(sec) {
-  if (sec < 60) return `${sec} dtk`;
-  const m = Math.floor(sec / 60);
-  if (m < 60) return `${m} mnt`;
-  return `${Math.floor(m / 60)} j ${m % 60} mnt`;
+function fmtTime(ts) {
+  if (!ts) return "";
+  return new Date(ts).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
 }
 
 export default function Nearby() {

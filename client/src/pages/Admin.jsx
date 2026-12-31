@@ -316,14 +316,12 @@ function Users() {
 function Reports() {
   const [reports, setReports] = useState(null);
   const [msg, setMsg] = useState("");
-  const [selectedReportId, setSelectedReportId] = useState(null);
   const load = () => adminApi("/admin/reports").then((d) => setReports(d.reports)).catch(() => {});
   useEffect(() => { load(); }, []);
 
   async function dismiss(id) {
     await adminApi(`/admin/reports/${id}`, { method: "DELETE" });
     setMsg("Laporan ditandai selesai.");
-    if (selectedReportId === id) setSelectedReportId(null);
     load();
   }
 

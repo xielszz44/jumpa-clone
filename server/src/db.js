@@ -198,6 +198,7 @@ ensureColumn("users", "longitude", "longitude REAL");
 ensureColumn("users", "city", "city TEXT DEFAULT ''");
 ensureColumn("users", "location_updated_at", "location_updated_at INTEGER");
 ensureColumn("users", "max_distance_km", "max_distance_km INTEGER DEFAULT 0");
+ensureColumn("pairs", "icebreaker", "icebreaker TEXT");
 
 /* referral */
 ensureColumn("users", "referral_code", "referral_code TEXT");

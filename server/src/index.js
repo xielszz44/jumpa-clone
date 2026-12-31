@@ -49,6 +49,29 @@ const VIP_PLANS = {
   quarter: { id: "quarter", label: "3 Bulan", days: 90, price: 6500 },
 };
 const VIP_PRICE_IDR = { day: 9_000, week: 39_000, month: 119_000, quarter: 299_000 };
+const ICEBREAKERS = [
+  "Kalau besok libur seharian, rencanamu apa?",
+  "Minuman apa yang paling sering kamu pesan?",
+  "Lagu apa yang lagi kamu putar berulang?",
+  "Tempat ngopi favoritmu di kota mana?",
+  "Kalau bisa teleport sekarang, mau ke mana?",
+  "Hobi yang paling bikin kamu lupa waktu?",
+  "Makanan apa yang nggak pernah bisa kamu tolak?",
+  "Kamu lebih suka pagi atau malam? Kenapa?",
+  "Film atau series terakhir yang bikin kamu ketawa?",
+  "Satu hal kecil yang bikin harimu lebih baik?",
+  "Kalau ada satu skill yang bisa langsung kamu kuasai, apa?",
+  "Kamu tim rencana matang atau spontan jalan saja?",
+  "Wisata favorit: pantai, gunung, atau kota?",
+  "Apa hal paling aneh yang pernah kamu alami?",
+  "Kalau bisa ngobrol dengan siapa saja (fiktif/tokoh), siapa?",
+  "Kucing atau anjing? Atau keduanya?",
+  "Hari ini kamu sudah makan apa saja?",
+  "Apa yang paling kamu syukuri bulan ini?",
+  "Kamera depan atau belakang kalau foto?",
+  "Kamu paling betah ngobrol soal apa?",
+];
+const randomIcebreaker = () => ICEBREAKERS[Math.floor(Math.random() * ICEBREAKERS.length)];
 const CHECKIN_BONUS_STREAK7 = 200;
 const CHECKIN_BONUS_STREAK3 = 50;
 const REFERRAL_INVITER_REWARD = 100;
@@ -151,8 +174,8 @@ function creditPayment(pay, source = "webhook") {
       `Top-up lunas: ${row.coins} koin`,
       `${paymentUserLabel(row.user_id)} \u00b7 ${fmtRp(row.amount)} \u00b7 ${row.reference_id}`
     );
+    notifyPaymentUser(row.user_id, "Pembayaran lunas", `${row.coins} koin sudah masuk ke akunmu. Terima kasih!`, "/vip");
   }
-  notifyPaymentUser(row.user_id, "Pembayaran lunas", `${row.coins} koin sudah masuk ke akunmu. Terima kasih!`, "/vip");
   return true;
 }
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
@@ -570,12 +593,10 @@ function pairView(p, me) {
   const msgCount = db.prepare("SELECT COUNT(*) AS c FROM messages WHERE pair_id = ?").get(p.id).c;
   const endedAt = p.ended_at || null;
   const duration = Math.max(0, Math.round(((endedAt || Date.now()) - p.started_at) / 1000));
-  const meUser = userById(me);
-  const distKm = distanceKm(meUser, other);
   return {
     pair_id: p.id,
     kind: p.kind || "anon",
-    partner: { ...publicPartner(other), distance_km: distKm, distance_label: fmtDistance(distKm), city: other?.city || "" },
+    partner: publicPartner(other),
     started_at: p.started_at,
     end_allowed_at: p.started_at + MIN_END_AFTER_MS,
     friend_request: friendRequest,
@@ -585,6 +606,7 @@ function pairView(p, me) {
     end_reason: p.end_reason,
     stats: { messages: msgCount, duration_seconds: duration },
     friend_request_available_at: p.started_at + FRIEND_REQUEST_MIN_MS,
+    icebreaker: p.icebreaker || "",
   };
 }
 
@@ -913,12 +935,18 @@ app.get("/api/friends/nearby", auth, (req, res) => {
       const fr = db.prepare(
         `SELECT COUNT(*) AS c FROM friend_messages WHERE ((user_a = ? AND user_b = ?) OR (user_a = ? AND user_b = ?)) AND sender_id = ? AND read_at IS NULL`
       ).get(req.user.id, u.id, u.id, req.user.id, u.id).c;
+      const last = db.prepare(
+        `SELECT * FROM friend_messages WHERE (user_a = ? AND user_b = ?) OR (user_a = ? AND user_b = ?) ORDER BY id DESC LIMIT 1`
+      ).get(req.user.id, u.id, u.id, req.user.id);
       return {
         user_id: u.id,
         online: onlineUsers.has(u.id),
         unread_count: fr,
         distance_km: km,
         distance_label: fmtDistance(km),
+        last_message: last
+          ? { mine: last.sender_id === req.user.id, body: last.body, image: last.image || null, created_at: last.created_at }
+          : null,
         profile: publicFriend(u, onlineUsers.has(u.id), me),
       };
     })
@@ -1084,7 +1112,7 @@ app.post("/api/vip/coins/buy", auth, async (req, res) => {
     if (couponApplied) redeemCoupon(couponApplied.coupon, req.user.id);
     notifyPaymentOwner(
       "Top-up manual baru",
-      `${paymentUserLabel(req.user.id)} \u00b7 ${pack.coins} koin \u00b7 ${fmtRp(amount)} \u00b7 menunggu bukti transfer`
+      `${paymentUserLabel(req.user.id)} \u00b7 ${pack.coins} koin \u00b7 ${fmtRp(couponApplied ? couponApplied.final : amount)} \u00b7 menunggu bukti transfer`
     );
     return res.json({
       ok: true,
@@ -1111,14 +1139,15 @@ app.post("/api/vip/coins/buy", auth, async (req, res) => {
   if (!paymentActive()) {
     return res.status(503).json({ error: "Payment gateway belum dikonfigurasi. Hubungi admin.", code: "payment_not_configured" });
   }
+  const finalAmount = couponApplied ? couponApplied.final : amount;
   const wantVa = req.body?.method === "va";
   const method = wantVa && pay.methods.va ? "va" : pay.methods.qris ? "qris" : pay.methods.va ? "va" : "qris";
-  if (method === "va" && amount < 10000) {
+  if (method === "va" && finalAmount < 10000) {
     return res.status(400).json({ error: "Minimal Rp10.000 untuk pembayaran Virtual Account.", code: "amount_below_min" });
   }
   try {
     const data = await borderpayCreate({
-      amount,
+      amount: finalAmount,
       method,
       bank_code: method === "va" ? String(req.body?.bank_code || "BCA") : undefined,
       reference_id: reference,
@@ -1126,13 +1155,17 @@ app.post("/api/vip/coins/buy", auth, async (req, res) => {
     });
     db.prepare(
       "INSERT INTO payments (reference_id, user_id, kind, pack_id, coins, amount, status, method, pay_url, qr_string, expires_at, created_at) VALUES (?, ?, 'coins', ?, ?, ?, 'pending', ?, ?, ?, ?, ?)"
-    ).run(reference, req.user.id, pack.id, pack.coins, data.amount || amount, method, data.pay_url || null, data.qr_string || null, data.expires_at || null, Date.now());
+    ).run(reference, req.user.id, pack.id, pack.coins, finalAmount, method, data.pay_url || null, data.qr_string || null, data.expires_at || null, Date.now());
+    if (couponApplied) redeemCoupon(couponApplied.coupon, req.user.id);
     res.json({
       ok: true,
       payment: {
         reference_id: reference,
-        amount: data.amount || amount,
-        customer_pays: data.customer_pays || data.amount || amount,
+        amount: finalAmount,
+        original_amount: amount,
+        discount: couponApplied ? couponApplied.discount : 0,
+        coupon_code: couponApplied ? couponApplied.coupon.code : null,
+        customer_pays: finalAmount,
         status: "pending",
         method,
         pay_url: data.pay_url || null,
@@ -1698,16 +1731,17 @@ function tryMatch(socket, user, kind = "anon") {
     waitingUsers.delete(user.id);
     // buat pair baru
     const now = Date.now();
+    const icebreaker = randomIcebreaker();
     const info = db
-      .prepare("INSERT INTO pairs (user_a, user_b, status, started_at, last_activity, kind) VALUES (?, ?, 'active', ?, ?, ?)")
-      .run(user.id, id, now, now, kind);
+      .prepare("INSERT INTO pairs (user_a, user_b, status, started_at, last_activity, kind, icebreaker) VALUES (?, ?, 'active', ?, ?, ?, ?)")
+      .run(user.id, id, now, now, kind, icebreaker);
     const p = pairById(info.lastInsertRowid);
     const room = `pair:${p.id}`;
     entry.socket.join(room);
     socket.join(room);
     // di Anon Chat partner tetap anonim: tanpa foto. Panggilan suara (call) tidak menampilkan foto.
     // initiator = pengguna yang baru masuk antrean; lawan bicara yang sudah menunggu menjadi responder.
-    const payload = { pair_id: p.id, kind, partner: publicPartner(user), started_at: now, end_allowed_at: now + MIN_END_AFTER_MS, initiator: false };
+    const payload = { pair_id: p.id, kind, icebreaker, partner: publicPartner(user), started_at: now, end_allowed_at: now + MIN_END_AFTER_MS, initiator: false };
     const payloadOther = { ...payload, partner: publicPartner(other), initiator: true };
     entry.socket.emit("anon:matched", payload);
     socket.emit("anon:matched", payloadOther);

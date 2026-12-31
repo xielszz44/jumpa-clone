@@ -66,6 +66,7 @@ export default function Match() {
   const [filter, setFilter] = useState(null);
   const [reportReason, setReportReason] = useState("");
   const [now, setNow] = useState(Date.now());
+  const [iceDismissed, setIceDismissed] = useState(() => localStorage.getItem("ny_ice_dismissed") || null);
   const socketRef = useRef(null);
   const bottomRef = useRef(null);
   const typingTimer = useRef(null);
@@ -97,6 +98,7 @@ export default function Match() {
           friend_request_available_at: d.started_at + 60000,
         },
         messages: [],
+        icebreaker: d.icebreaker || "",
       });
       setMessages([]);
     };
@@ -167,6 +169,10 @@ export default function Match() {
     if (Date.now() - lastType.current < 2000) return;
     lastType.current = Date.now();
     socketRef.current.emit("anon:typing");
+  }
+  function dismissIce(pairId) {
+    localStorage.setItem("ny_ice_dismissed", String(pairId));
+    setIceDismissed(String(pairId));
   }
   async function doAction(path, method = "POST", body) {
     setBusy(true);
@@ -270,6 +276,27 @@ export default function Match() {
         />
 
         <div className="flex flex-col gap-2 px-4 pt-3">
+          {pair.icebreaker && iceDismissed !== pair.pair_id && (
+            <div className="rounded-2xl border border-brand-100 bg-brand-50/70 p-3 animate-fade-up">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-brand">Pembuka ngobrol</p>
+              <p className="mt-1 text-[13px] leading-snug text-ink">{pair.icebreaker}</p>
+              <div className="mt-2 flex gap-2">
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    const body = pair.icebreaker;
+                    socketRef.current?.emit("anon:send", { pair_id: pair.pair_id, body, client_msg_id: crypto.randomUUID() });
+                    dismissIce(pair.pair_id);
+                  }}
+                >
+                  <Icon.Send size={14} /> Kirim
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => dismissIce(pair.pair_id)}>
+                  Nanti
+                </Button>
+              </div>
+            </div>
+          )}
           {pair.friend_request === "sent" && (
             <Banner tone="neutral" icon={<Icon.Info size={16} />}>
               Menunggu jawaban. Kalau dia belum membalas sampai chat berakhir, permintaan batal otomatis.
